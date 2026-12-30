@@ -11,6 +11,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/fake-issuer.d.ts",
+      "default": "./dist/testing/fake-issuer.js"
+    },
+    "./testing/node": {
+      "types": "./dist/testing/node.d.ts",
+      "default": "./dist/testing/node.js"
     }
   },
   "dependencies": {

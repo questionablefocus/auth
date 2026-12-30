@@ -6,5 +6,7 @@ declare module "vitest" {
   export interface ProvidedContext {
     /** Where the WorkOS emulator listens (test/global-setup.ts). vitest.config.ts binds it to the Worker as `WORKOS_API_URL`. */
     workosEmulatorUrl: string;
+    /** Where the testing kit's fake issuer listens (test/fake-issuer-setup.ts). */
+    fakeIssuerUrl: string;
   }
 }

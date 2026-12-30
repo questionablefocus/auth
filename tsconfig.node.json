@@ -8,6 +8,8 @@
     "e2e/**/*.ts",
     "scripts/**/*.ts",
     "test/global-setup.ts",
+    "test/fake-issuer-setup.ts",
+    "packages/client/test/**/*.ts",
     "test/provided-context.d.ts"
   ],
   "compilerOptions": {
