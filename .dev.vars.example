@@ -1,0 +1,2 @@
+# Local secrets for `pnpm dev`. Copy to .dev.vars (gitignored). There are none yet: the WorkOS settings arrive with
+# PLAN.md A1, with emulator defaults here.
