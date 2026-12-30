@@ -21,17 +21,21 @@ export async function mayUseApp(app: RegisteredApp, accountId: string): Promise<
   return listed !== null;
 }
 
-/** Q4: an account that has signed in to an app before goes straight back to it; otherwise it's asked first. */
-export async function hasUsedApp(app: RegisteredApp, accountId: string): Promise<boolean> {
+/**
+ * Q4: an account that has signed in to an app before goes straight back to it; otherwise it's asked first. So is
+ * anyone who has signed out of an app since they last continued (PLAN 1.2, "Signing out").
+ */
+export async function mayContinueSilently(app: RegisteredApp, session: SignedInSession): Promise<boolean> {
+  if (session.confirmNextAppSignIn) return false;
   const usage = await env.CORE_DB.prepare("SELECT 1 FROM app_usage WHERE account_id = ? AND app_id = ?")
-    .bind(accountId, app.id)
+    .bind(session.accountId, app.id)
     .first();
   return usage !== null;
 }
 
 /**
- * Signs the session's account in to the app: records that it uses the app and issues a one-time code (stored hashed,
- * for 60 seconds), in one write that also clears out long-expired codes. Returns the app's callback with the code and
+ * Signs the session's account in to the app: records that it uses the app, issues a one-time code (stored hashed, for
+ * 60 seconds) and clears any "Not you?" mark on the session, in one write that also clears out long-expired codes. Returns the app's callback with the code and
  * the app's `state`.
  */
 export async function continueToApp(session: SignedInSession, request: AuthorizeRequest): Promise<string> {
@@ -45,6 +49,7 @@ export async function continueToApp(session: SignedInSession, request: Authorize
       `INSERT INTO app_usage (account_id, app_id, first_signed_in_at, last_signed_in_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (account_id, app_id) DO UPDATE SET last_signed_in_at = excluded.last_signed_in_at`,
     ).bind(session.accountId, request.app.id, now.toISOString(), now.toISOString()),
+    env.CORE_DB.prepare("UPDATE sessions SET confirm_next_app_sign_in = 0 WHERE id = ?").bind(session.sessionId),
     env.CORE_DB.prepare(
       `INSERT INTO authorization_codes (id, code_hash, app_id, account_id, session_id, redirect_uri, code_challenge,
                                         nonce, created_at, expires_at)

@@ -20,7 +20,7 @@ test("a new person signs up, sees their account, signs out, then signs in again 
   await expect(page.getByText("Mary Somerville")).toBeVisible();
   await expect(page.getByText(email)).toBeVisible();
 
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("button", { name: "Sign out of all apps" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Questionable Focus account" })).toBeVisible();
   await expect(page.getByText(email)).toHaveCount(0);
 

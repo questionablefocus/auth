@@ -60,6 +60,8 @@ export default defineConfig({
         FAKE_APP_PORT: String(FAKE_APP_PORT),
         AUTH_ORIGIN: `http://localhost:${PORT}`,
         FAKE_APP_CLIENT_SECRET,
+        // Checks back with the auth service every second, so the tests see sign-outs reach it quickly.
+        FAKE_APP_REFRESH_SECONDS: "1",
       },
       url: `http://localhost:${FAKE_APP_PORT}/health`,
       reuseExistingServer: !isCI,

@@ -38,8 +38,11 @@ function AccountPage({ account, csrfToken }: { account: SignedInAccount; csrfTok
           type="submit"
           className="h-11 rounded-lg border border-stone-300 bg-white px-5 font-medium hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
         >
-          Sign out
+          Sign out of all apps
         </button>
+        <p className="mt-2 text-sm text-stone-600">
+          Signs you out here and, within 15 minutes, of every Questionable Focus app on this device.
+        </p>
       </form>
     </section>
   );

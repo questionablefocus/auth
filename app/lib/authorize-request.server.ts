@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 
-import { appEnvironmentFrom, findApp, isRegisteredCallback, type RegisteredApp } from "~/apps";
+import { appEnvironmentFrom, findApp, isRegisteredUrl, type RegisteredApp } from "~/apps";
 
 /** The parameters an app may send to /authorize, in the order they're written back out. */
 const AUTHORIZE_PARAMETERS = [
@@ -53,7 +53,7 @@ export function checkAuthorizeRequest(search: URLSearchParams): AuthorizeRequest
   const parameters = singleValuedParameters(search);
   const app = parameters?.client_id ? findApp(parameters.client_id, environment) : undefined;
   const redirectUri = parameters?.redirect_uri;
-  if (!parameters || !app || !redirectUri || !isRegisteredCallback(app, redirectUri, environment)) {
+  if (!parameters || !app || !redirectUri || !isRegisteredUrl(app.callbacks, redirectUri, environment)) {
     return { outcome: "invalid-link" };
   }
 
