@@ -2,6 +2,7 @@
 import * as oauth from "oauth4webapi";
 
 import { endpointsOf } from "./endpoints.ts";
+import { SignInError } from "./sign-in-error.ts";
 
 /** Who's signed in. Key the app's data on `accountId` only, never on `email`, which can change. */
 export interface Session {
@@ -11,25 +12,6 @@ export interface Session {
   emailVerified: boolean;
   name: string | null;
   picture: string | null;
-}
-
-/** Why a sign-in couldn't finish. */
-export type SignInProblem =
-  /** The sign-in took too long or was already used, or started in another browser: start again. */
-  | "expired"
-  /** The callback doesn't belong to the sign-in this browser started. */
-  | "mismatched"
-  /** The auth service sent back an OAuth error instead of a code. */
-  | "refused";
-
-export class SignInError extends Error {
-  constructor(
-    readonly problem: SignInProblem,
-    message: string,
-  ) {
-    super(message);
-    this.name = "SignInError";
-  }
 }
 
 /** A sign-in's own secrets, which the callback must match. */
@@ -170,6 +152,7 @@ export function authService(settings: AuthServiceSettings) {
       );
     },
 
+    /** The auth service's end-session page ("Sign out of all Questionable Focus apps?"), coming back to the app. */
     signOutOfAllAppsUrl(postLogoutRedirectUri: string): string {
       const signOut = new URL(server.end_session_endpoint);
       signOut.search = new URLSearchParams({

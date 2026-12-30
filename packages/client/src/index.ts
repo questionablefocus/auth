@@ -4,11 +4,14 @@
  */
 import * as oauth from "oauth4webapi";
 
-import { authService, type Session, SignInError, type SignInSecrets } from "./auth-service.ts";
-import { cookieNameOf, sealedCookies } from "./cookies.ts";
+import { authService, type Session, type SignInSecrets } from "./auth-service.ts";
+import { sealedCookies } from "./cookies.ts";
+import { sessionCookieName } from "./session-cookie.ts";
+import { SignInError } from "./sign-in-error.ts";
 
-export { SignInError };
-export type { Session, SignInProblem } from "./auth-service.ts";
+export type { Session } from "./auth-service.ts";
+export { addSessionCookies, carriesSessionCookie, sessionCookieName } from "./session-cookie.ts";
+export { SignInError, type SignInProblem } from "./sign-in-error.ts";
 
 export interface AuthClientOptions {
   /** The auth service's origin, such as `https://auth.questionablefocus.com`. */
@@ -35,6 +38,13 @@ export interface AuthClientOptions {
   fetch?: typeof fetch;
 }
 
+/**
+ * How to sign out: of this app only, coming back to `redirectTo` (a path on this app, `/` by default), or `everywhere`:
+ * this app, then every Questionable Focus app at the auth service, which asks first and comes back to this app's home
+ * page.
+ */
+export type SignOutOptions = { everywhere?: false; redirectTo?: string } | { everywhere: true };
+
 export interface SessionCheck {
   session: Session | null;
   /** `Set-Cookie` headers the response must carry (see `addSessionCookies`): a refreshed session, or a cleared one. */
@@ -59,12 +69,11 @@ export interface AuthClient {
    */
   getSession(request: Request): Promise<SessionCheck>;
   /**
-   * Signs out of this app only, from a same-origin POST: revokes the session with the auth service, clears its cookie
-   * and redirects to `redirectTo` (a path on this app, `/` by default). Anything else is refused (403).
+   * Signs out, from a same-origin POST: revokes the app's session with the auth service and clears its cookie, then
+   * redirects to `redirectTo` on this app, or with `everywhere`, to the auth service's "Sign out of all Questionable
+   * Focus apps?" page, which comes back to this app's home page. Anything else is refused (403).
    */
-  signOut(request: Request, options?: { redirectTo?: string }): Promise<Response>;
-  /** The auth service's "Sign out of all Questionable Focus apps?" page, coming back to this app's home page. */
-  signOutOfAllAppsUrl(request: Request): string;
+  signOut(request: Request, options?: SignOutOptions): Promise<Response>;
 }
 
 const MAX_REFRESH_AFTER_SECONDS = 15 * 60;
@@ -91,6 +100,13 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const sessionCookie = sealedCookie<StoredSession>(settings.sessionCookieName, SESSION_MAX_AGE_SECONDS);
   const signInCookie = sealedCookie<SignInInProgress>(`${settings.sessionCookieName}_sign_in`, SIGN_IN_MAX_AGE_SECONDS);
   const callbackUrl = (request: Request) => new URL(settings.callbackPath, request.url).href;
+
+  /** Where a sign-out goes: back into the app, or on to sign out of every app, which comes back to its home page. */
+  function afterSigningOut(request: Request, signOut: SignOutOptions): string {
+    const appOrigin = new URL(request.url).origin;
+    if (signOut.everywhere) return auth.signOutOfAllAppsUrl(`${appOrigin}/`);
+    return pathOnThisApp(signOut.redirectTo, appOrigin) ?? "/";
+  }
 
   async function startedSession(session: Session, refreshToken: string): Promise<string> {
     return sessionCookie.set({ session, refreshToken, checkedAt: Date.now() });
@@ -145,7 +161,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       return checkWithAuthService(stored);
     },
 
-    async signOut(request, { redirectTo } = {}) {
+    async signOut(request, signOutOptions = {}) {
       if (request.method !== "POST" || !isFromThisApp(request)) {
         return new Response("Sign out with this app's own Sign out button", { status: 403 });
       }
@@ -158,26 +174,9 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
           console.error("Couldn't revoke the session with the auth service", error);
         }
       }
-      return redirect(pathOnThisApp(redirectTo, new URL(request.url).origin) ?? "/", [sessionCookie.cleared]);
-    },
-
-    signOutOfAllAppsUrl(request) {
-      return auth.signOutOfAllAppsUrl(new URL("/", request.url).href);
+      return redirect(afterSigningOut(request, signOutOptions), [sessionCookie.cleared]);
     },
   };
-}
-
-/**
- * Adds a session check's `Set-Cookie` headers to `response`, except for cookies the response sets itself: a sign-in
- * or sign-out route's own session cookie must win over the session the check refreshed on the way in. Use it in the
- * root middleware, so every response carries them.
- */
-export function addSessionCookies(response: Response, headers: Headers): Response {
-  const setByTheResponse = new Set(response.headers.getSetCookie().map(cookieNameOf));
-  for (const setCookie of headers.getSetCookie()) {
-    if (!setByTheResponse.has(cookieNameOf(setCookie))) response.headers.append("Set-Cookie", setCookie);
-  }
-  return response;
 }
 
 /**
@@ -226,8 +225,8 @@ function checkedSettings(options: AuthClientOptions): Settings {
   if ([options.clientSecret, sessionSecret].some((secret) => !secret || secret.length < MIN_SECRET_LENGTH)) {
     throw new Error(`The client secret (and any sessionSecret) must be at least ${MIN_SECRET_LENGTH} characters`);
   }
-  const sessionCookieName = options.sessionCookieName ?? `__Host-${options.clientId}_session`;
-  if (!/^__Host-[\w-]+$/.test(sessionCookieName)) throw new Error("The session cookie's name must start with __Host-");
+  const cookieName = options.sessionCookieName ?? sessionCookieName(options.clientId);
+  if (!/^__Host-[\w-]+$/.test(cookieName)) throw new Error("The session cookie's name must start with __Host-");
   const refreshAfterSeconds = options.refreshAfterSeconds ?? MAX_REFRESH_AFTER_SECONDS;
   if (!(refreshAfterSeconds > 0 && refreshAfterSeconds <= MAX_REFRESH_AFTER_SECONDS)) {
     throw new Error(`refreshAfterSeconds must be more than 0 and at most ${MAX_REFRESH_AFTER_SECONDS}`);
@@ -238,7 +237,7 @@ function checkedSettings(options: AuthClientOptions): Settings {
     clientSecret: options.clientSecret,
     callbackPath,
     sessionSecret,
-    sessionCookieName,
+    sessionCookieName: cookieName,
     refreshAfterSeconds,
     fetch: options.fetch ?? (async (input, init) => fetch(input, init)),
   };

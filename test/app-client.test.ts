@@ -1,4 +1,5 @@
-import { addSessionCookies, type AuthClient } from "@questionablefocus/auth-client";
+import { addSessionCookies, type AuthClient, type SignOutOptions } from "@questionablefocus/auth-client";
+import { carriesSessionCookie, sessionCookieName } from "@questionablefocus/auth-client/cookies";
 import type { User } from "@workos-inc/node";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -10,6 +11,7 @@ import { requireRedirect, signIn } from "./support/sign-in";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 const SESSION_COOKIE = "__Host-fake-app_session";
+const FAKE_APP_HOME = "http://localhost:8788/";
 const SIGN_IN_COOKIE = `${SESSION_COOKIE}_sign_in`;
 /** Long enough for any session to be due a check with the auth service. */
 const PAST_THE_REFRESH_INTERVAL_MS = 20;
@@ -129,29 +131,78 @@ describe("the shared app client, signing in through the auth service", () => {
       expect((await auth.getSession(app.request("/"))).session).toBeNull();
     });
 
-    it.each([
-      ["a GET", { method: "GET" }],
-      ["a cross-site POST", { method: "POST", headers: { "Sec-Fetch-Site": "cross-site" } }],
-      ["a POST from another of our apps", { method: "POST", headers: { "Sec-Fetch-Site": "same-site" } }],
-    ])("is refused from %s", async (_, init) => {
-      const auth = fakeAppAuth();
-      const { app } = await signedInToTheApp(auth, await seedPerson());
+    describe.each<[string, SignOutOptions]>([
+      ["of the app", {}],
+      ["everywhere", { everywhere: true }],
+    ])("%s", (_signingOut, options) => {
+      it.each([
+        ["a GET", { method: "GET" }],
+        ["a cross-site POST", { method: "POST", headers: { "Sec-Fetch-Site": "cross-site" } }],
+        ["a POST from another of our apps", { method: "POST", headers: { "Sec-Fetch-Site": "same-site" } }],
+      ])("is refused from %s", async (_, init) => {
+        const auth = fakeAppAuth();
+        const { app } = await signedInToTheApp(auth, await seedPerson());
 
-      const signOut = await auth.signOut(app.request("/auth/sign-out", init));
+        const signOut = await auth.signOut(app.request("/auth/sign-out", init), options);
 
-      expect(signOut.status).toBe(403);
-      expect(signOut.headers.getSetCookie()).toEqual([]);
-      expect((await auth.getSession(app.request("/"))).session).not.toBeNull();
+        expect(signOut.status).toBe(403);
+        expect(signOut.headers.getSetCookie()).toEqual([]);
+        expect((await auth.getSession(app.request("/"))).session).not.toBeNull();
+      });
     });
   });
 
-  it("offers the auth service's “Sign out of all apps” page, coming back to the app's home page", () => {
-    const url = new URL(fakeAppAuth().signOutOfAllAppsUrl(new FakeAppBrowser().request("/signed-out")));
+  describe("signing out everywhere", () => {
+    it("signs out of the app at once, then of every app at the auth service, and comes back to the app's home page", async () => {
+      const auth = fakeAppAuth({ refreshAfterSeconds: 0.001 });
+      const { app, browser } = await signedInToTheApp(auth, await seedPerson());
+      const signedInCookie = app.cookies.get(SESSION_COOKIE) ?? "";
 
-    expect(`${url.origin}${url.pathname}`).toBe("https://auth.test/sign-out");
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      client_id: "fake-app",
-      post_logout_redirect_uri: "http://localhost:8788/",
+      const signOut = app.accept(
+        await auth.signOut(app.request("/auth/sign-out", { method: "POST" }), { everywhere: true }),
+      );
+      const signOutOfAllApps = requireRedirect(signOut);
+      const confirm = await browser.get(signOutOfAllApps);
+      const backInTheApp = await browser.post(signOutOfAllApps, {
+        csrf: await hiddenFieldValue(confirm.clone(), "csrf"),
+      });
+      app.cookies.set(SESSION_COOKIE, signedInCookie);
+      await pastTheRefreshInterval();
+
+      expect(signOut.headers.getSetCookie()).toEqual([
+        `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`,
+      ]);
+      expect(signOutOfAllApps).toBe(
+        `https://auth.test/sign-out?client_id=fake-app&post_logout_redirect_uri=${encodeURIComponent(FAKE_APP_HOME)}`,
+      );
+      expect(await pageText(confirm)).toContain("Sign out of all Questionable Focus apps?");
+      expect(requireRedirect(backInTheApp)).toBe(FAKE_APP_HOME);
+      expect(await pageText(await browser.get("/"))).toContain("Sign in");
+      expect((await auth.getSession(app.request("/"))).session).toBeNull();
+    });
+
+    it("still goes on to sign out of every app when the app's own session has already ended", async () => {
+      const signOut = await fakeAppAuth().signOut(new FakeAppBrowser().request("/signed-out", { method: "POST" }), {
+        everywhere: true,
+      });
+
+      expect(requireRedirect(signOut)).toMatch(/^https:\/\/auth\.test\/sign-out\?client_id=fake-app&/);
+    });
+  });
+
+  describe("telling signed-in requests apart without loading the client", () => {
+    it("knows a request carries the session cookie once the person has signed in, and not after they sign out", async () => {
+      const auth = fakeAppAuth();
+      const { app, callback } = await callbackFor(auth, await seedPerson());
+      const midSignIn = app.request("/");
+      app.accept(await auth.handleCallback(app.request(callback.href)));
+      const signedIn = app.request("/");
+      app.accept(await auth.signOut(app.request("/auth/sign-out", { method: "POST" })));
+
+      expect(carriesSessionCookie(midSignIn, sessionCookieName("fake-app"))).toBe(false);
+      expect(carriesSessionCookie(signedIn, sessionCookieName("fake-app"))).toBe(true);
+      expect(carriesSessionCookie(app.request("/"), sessionCookieName("fake-app"))).toBe(false);
+      expect(carriesSessionCookie(new FakeAppBrowser().request("/"), sessionCookieName("fake-app"))).toBe(false);
     });
   });
 
