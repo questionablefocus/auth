@@ -51,13 +51,16 @@ The auth service is a small **OpenID Connect–shaped identity provider** for ou
 
 - **Redirect safety.** Each app registers its exact callback URLs. `/authorize` refuses anything else and never redirects to an unregistered URL, so there's no open redirect. The page to return to after sign-in is kept by the app (in its own `state`), not passed through the auth service.
 - **Second app, same person.** Because the auth service keeps its own session, signing in to a second app is one tap ("Continue to Dailies as Marcus", with a "Not you?" link) the first time, and silent after that (Q4).
-- **Signing out** of an app ends that app's session. "Sign out everywhere" ends the auth session and every app session (apps check back with the auth service when they refresh; see A4).
+- **Signing out** of an app ends that app's session, and the app's sign-out page offers "Sign out everywhere". After an app sign-out, the next sign-in from that browser always shows "Continue as … / Not you?", even on an app already used, so the next person on a shared device is never silently signed in as the last one. "Sign out everywhere" ends the auth session and every app session. Sign-out endpoints are POST with CSRF protection.
+- **Changes reach apps quickly.** App sessions are checked with the auth service at least every 15 minutes (a refresh-token exchange). Each refresh re-checks that the account still exists, its auth session isn't revoked and the app still allows it (Q1), so a sign-out everywhere or an access change reaches every app within 15 minutes.
 
 ### 1.3 WorkOS
 
 - **User Management API, no hosted UI.** `userManagement.getAuthorizationUrl({ provider: "GoogleOAuth" | "MicrosoftOAuth", redirectUri, state, codeChallenge })` sends the person straight to the provider, skipping AuthKit's pages. `authenticateWithCode` finishes it and returns the WorkOS user plus access and refresh tokens.
-- **Accounts and linking.** WorkOS creates the user on first sign-in and links providers that share a verified email address to the same user. Our account ID is our own ULID, mapped to the WorkOS user ID, so we're never locked to WorkOS IDs.
-- **SDK:** `@workos-inc/node` (12.x, runs on Cloudflare Workers). Pinned and kept current by Dependabot.
+- **Accounts and linking.** WorkOS creates the user on first sign-in and links providers that share a verified email address to the same user. We never link accounts ourselves: an account is found by `workos_user_id` only, never by email. Our account ID is our own ULID, mapped to the WorkOS user ID, so we're never locked to WorkOS IDs. A WorkOS user deleted and later signing in again gets a new account.
+- **Sometimes an emailed code.** "Social only" means no passwords, but WorkOS can still ask a person to prove their email: `authenticateWithCode` fails with `email_verification_required` (with a pending token) when, for example, someone who signed up with Google first signs in with Microsoft, and work/school Microsoft addresses are always treated as unverified. WorkOS emails a code; our "Check your email" page finishes the sign-in with the pending token and the code.
+- **Microsoft** means personal Microsoft accounts by default (WorkOS uses Microsoft's `/consumers` endpoint); work/school accounts must be enabled with WorkOS. WorkOS's default Microsoft credentials only work in staging, so production needs our own Azure app registration (A5).
+- **SDK:** `@workos-inc/node` (12.x; supports Cloudflare Workers, confirmed in A1). Pinned and kept current by Dependabot.
 - **Webhooks / events** (later): `user.updated` and `user.deleted` keep our copy of name, email and picture current.
 - **Environments:** a WorkOS *staging* environment for PR previews and a *production* environment for `auth.questionablefocus.com`. Google and Microsoft OAuth credentials are configured in the WorkOS dashboard per environment.
 
@@ -81,18 +84,29 @@ Same stack and conventions as hiking and dailies, so the three repos feel the sa
 |---|---|
 | `accounts` | `id` (ULID), `workos_user_id` (unique), `email`, `name`, `picture_url`, `created_at`, `last_signed_in_at` |
 | `app_usage` | `(account_id, app_id)` PK, `first_signed_in_at`, `last_signed_in_at`. Powers "your apps" and the "Continue to <app>" screen (shown only when there is no row yet). |
-| `authorization_codes` | One-time codes for step 5: hashed code, app, account, redirect URI, PKCE challenge, expiry (60 s), used flag. |
+| `pending_sign_ins` | One row per sign-in in progress, keyed by a random ID in a short-lived `__Host-qf_sign_in` cookie: the WorkOS-leg `state` and PKCE verifier, the paused `/authorize` request (if any) and a 10-minute expiry. `/callback/workos` must match `state` to the cookie's row, uses it once and deletes it, so a WorkOS code can't be pushed into someone else's browser (login CSRF). |
+| `authorization_codes` | One-time codes for step 5: hashed code, app, account, redirect URI, PKCE challenge (`S256` only), expiry (60 s), used flag. |
 | `app_access` | Per-app access rules (Q1). An app in the registry is `open` or `invite_only`; invite-only apps allow the accounts listed here. Empty at launch. |
 | `sessions` | The auth service's own sessions: hashed session token, account, WorkOS session ID, created/expires/revoked. Cookie: `__Host-qf_session`. |
 | `app_sessions` (A4) | A refresh token per app sign-in, so apps can stay signed in and "sign out everywhere" can revoke them. |
 
-**The app registry is code, not data** (`app/apps.ts`): ID, display name, home URL, access (`open` or `invite_only`, Q1), allowed callback URLs (production, preview pattern, localhost) and the name of the secret holding its client secret. Apps change rarely and a PR is the right review for a new one.
+**The app registry is code, not data** (`app/apps.ts`): ID, display name, home URL, access (`open` or `invite_only`, Q1), callback URLs **per environment**, and the name of the secret holding its client secret. Apps change rarely and a PR is the right review for a new one.
+
+- Production accepts exact `https://` callback URLs only.
+- Only the preview auth deployment accepts app preview callbacks, matched by a pattern pinned to the full host (e.g. `^[a-z0-9]{8}-hiking\.<our-subdomain>\.workers\.dev$`; `*.workers.dev` alone is shared by every Cloudflare account).
+- `localhost` callbacks are accepted in local development only.
+- Preview auth has its own client secrets, signing key, issuer and D1 database; nothing issued by a preview is accepted by production apps.
 
 ### 1.6 What an app does to use it
 
 1. Register in `app/apps.ts` and add its client secret.
 2. Add three routes: `/auth/sign-in` (redirects to `/authorize` with PKCE), `/auth/callback` (exchanges the code, sets the session), `/auth/sign-out`.
-3. Read the session cookie on requests that need the account.
+3. Read the session cookie on requests that need the account, and refresh it with the auth service at least every 15 minutes.
+
+Rules for the app side (built into the shared client):
+- The app's `state` and PKCE verifier live in a short-lived `__Host-` cookie on the app, checked on `/auth/callback`.
+- The page to return to must be a path on the app itself: reject absolute URLs, `//` and `/\`.
+- Key app data on the ID token's `sub` (the account ID) only, never on email. The token carries `email_verified`.
 
 We'll write this once as a small shared client (A6) and an integration guide, and use it in dailies and hiking. Dailies then **claims the anonymous player** for the account (its plan already expects an `account_players` link). Hiking gets saved plans ("My plans") and remembered place-type preferences.
 
@@ -105,9 +119,12 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 
 ### 1.8 Security notes
 
-- PKCE and `state` on both legs (app → auth, auth → WorkOS). One-time, 60-second, hashed authorization codes bound to app, redirect URI and challenge.
+- PKCE (`S256` only) and `state` on both legs (app → auth, auth → WorkOS), each bound to the browser by a `__Host-` cookie (see `pending_sign_ins`).
+- A new session token is issued on every sign-in and on "Not you?" (no session fixation).
+- One-time, 60-second, hashed authorization codes. `/token` redeems a code with one atomic `UPDATE … WHERE used = 0 AND expires_at > now RETURNING` (D1 primary, never a replica), checks `client_id`, `redirect_uri` and the PKCE verifier exactly, and revokes everything a replayed code issued.
+- Refresh tokens rotate; reusing a retired one revokes its whole chain.
 - Exact-match callback URLs. No wildcard production redirects.
-- `__Host-` cookies, `HttpOnly`, `Secure`, `SameSite=Lax`. CSRF protection on every POST form.
+- `__Host-` cookies, `HttpOnly`, `Secure`, `SameSite=Lax`. CSRF protection on every POST form. `Content-Security-Policy: frame-ancestors 'none'` on every page, so the "Continue to …" page can't be clickjacked.
 - ID tokens signed with our own key (ES256), published at `/.well-known/jwks.json`, with `iss`, `aud` (the app ID) and a short expiry.
 - No secrets in the repo; `.dev.vars.example` lists them with emulator defaults.
 
@@ -122,13 +139,13 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 
 ### Milestone 1: sign in at auth.questionablefocus.com
 
-- [ ] **A2 Sign in and sign up.** Our sign-in page with provider buttons → WorkOS → `/callback/workos` → account created or found → auth session. A signed-in account page (name, email, picture, sign out). Errors handled (cancelled consent, provider error, expired state).
+- [ ] **A2 Sign in and sign up.** Our sign-in page with provider buttons → WorkOS → `/callback/workos` (bound to the browser via `pending_sign_ins`) → account found by WorkOS user ID or created → new auth session. "Check your email" code page for `email_verification_required`. A signed-in account page (name, email, picture, sign out). Errors handled (cancelled consent, provider error, expired or mismatched state).
 - [ ] **A3 Sign in to an app.** App registry; `/authorize` with callback validation and PKCE; access check and app usage recorded; "Continue to <app> as …" on first use of an app, silent after (Q4); `/token` code exchange returning a signed ID token; JWKS and `/.well-known/openid-configuration`. Tested end to end with the fake app.
-- [ ] **A4 Staying signed in and signing out.** Refresh tokens per app sign-in, rotation, revocation; sign out of one app; "sign out everywhere".
+- [ ] **A4 Staying signed in and signing out.** Refresh tokens per app sign-in (rotation, reuse detection, ≤15-minute app checks that re-check account, session and app access); sign out of one app (next sign-in shows "Not you?"); "sign out everywhere".
 
 ### Milestone 2: the apps use it
 
-- [ ] **A5 Production setup.** WorkOS production environment, Google and Microsoft OAuth credentials, secrets, real sign-in on production verified by the user.
+- [ ] **A5 Production setup.** WorkOS production environment, Google OAuth credentials and our own Azure app registration for Microsoft, secrets, real sign-in on production verified by the user.
 - [ ] **A6 Client and guide.** A small shared client (sign-in redirect, callback, session cookie, refresh) and an integration guide in `docs/`.
 - [ ] **A7 Dailies signs in.** Sign in from dailies; claim the anonymous player for the account (dailies repo, coordinated from here).
 - [ ] **A8 Hiking signs in.** Sign in from hiking; saved plans and place-type preferences per account (hiking repo).
@@ -148,9 +165,9 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 Q1–Q4 are answered (see the decisions log).
 
 **Q5. How long do people stay signed in?**
-*Recommendation:* 400 days on the auth service (browser cookie maximum) and 30 days rolling per app, refreshed silently.
+*Recommendation:* 400 days on the auth service (browser cookie maximum) and 30 days rolling per app, checked with the auth service at least every 15 minutes.
 
-**Q6. PR previews.** Previews run on `*.workers.dev` and can't share cookies with production. *Recommendation:* the auth service's own previews use WorkOS staging; app previews (hiking/dailies) sign in against a preview auth deployment, allowed by a registered `*.workers.dev` callback pattern for that app's previews only.
+**Q6. PR previews.** Previews run on `*.workers.dev` and can't share cookies with production. *Recommendation:* the auth service's own previews use WorkOS staging; app previews (hiking/dailies) sign in against a preview auth deployment, allowed by a callback pattern pinned to that app's preview hosts (see 1.5), with its own secrets and signing key.
 
 ---
 
@@ -168,3 +185,4 @@ Q1–Q4 are answered (see the decisions log).
 | Q2 | **Google and Microsoft** at launch. More providers later. | 2026-12-30 |
 | Q3 | **No roles at launch.** Hiking's `/admin` stays on Cloudflare Access. When roles are needed: per-app roles in our own D1, carried in the ID token, not WorkOS RBAC (organisation-based). | 2026-12-30 |
 | Q4 | **One tap the first time an account uses an app** ("Continue to Dailies as Marcus", with "Not you?"), silent after that. | 2026-12-30 |
+| — | **Design review fixes** (thermo-nuclear review of this plan): sign-ins bound to the browser (`pending_sign_ins`), a "Check your email" step for WorkOS email verification, accounts matched by WorkOS user ID only, per-environment callback allowlists, "Not you?" after app sign-out, ≤15-minute app session checks, atomic code redemption, `frame-ancestors 'none'`. | 2026-12-30 |
