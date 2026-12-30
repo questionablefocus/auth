@@ -1,2 +1,6 @@
-# Local secrets for `pnpm dev`. Copy to .dev.vars (gitignored). There are none yet: the WorkOS settings arrive with
-# PLAN.md A1, with emulator defaults here.
+# Local secrets for `pnpm dev`. Copy to .dev.vars (gitignored). These defaults point at the local WorkOS emulator,
+# which `pnpm dev:workos` starts on port 4100. It accepts any client ID. To use WorkOS staging instead, see README
+# "Running against WorkOS staging".
+WORKOS_API_KEY=sk_test_default
+WORKOS_CLIENT_ID=client_emulator
+WORKOS_API_URL=http://localhost:4100

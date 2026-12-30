@@ -60,7 +60,7 @@ The auth service is a small **OpenID Connect–shaped identity provider** for ou
 - **Accounts and linking.** WorkOS creates the user on first sign-in and links providers that share a verified email address to the same user. We never link accounts ourselves: an account is found by `workos_user_id` only, never by email. Our account ID is our own ULID, mapped to the WorkOS user ID, so we're never locked to WorkOS IDs. A WorkOS user deleted and later signing in again gets a new account.
 - **Sometimes an emailed code.** "Social only" means no passwords, but WorkOS can still ask a person to prove their email: `authenticateWithCode` fails with `email_verification_required` (with a pending token) when, for example, someone who signed up with Google first signs in with Microsoft, and work/school Microsoft addresses are always treated as unverified. WorkOS emails a code; our "Check your email" page finishes the sign-in with the pending token and the code.
 - **Microsoft** means personal Microsoft accounts by default (WorkOS uses Microsoft's `/consumers` endpoint); work/school accounts must be enabled with WorkOS. WorkOS's default Microsoft credentials only work in staging, so production needs our own Azure app registration (A5).
-- **SDK:** `@workos-inc/node` (12.x; supports Cloudflare Workers, confirmed in A1). Pinned and kept current by Dependabot.
+- **SDK:** `@workos-inc/node` (12.x), kept current by Dependabot. Confirmed in A1 to work in the Worker: its `workerd` export uses `fetch` and Web Crypto and imports no `node:` modules. `createWorkOSClient(env)` (`app/lib/workos.server.ts`) builds it from `WORKOS_API_KEY`, `WORKOS_CLIENT_ID` and an optional `WORKOS_API_URL` (the emulator, in tests and local development). With an API key, `authenticateWithCode` sends both the client secret and any PKCE `codeVerifier`.
 - **Webhooks / events** (later): `user.updated` and `user.deleted` keep our copy of name, email and picture current.
 - **Environments:** a WorkOS *staging* environment for PR previews and a *production* environment for `auth.questionablefocus.com`. Google and Microsoft OAuth credentials are configured in the WorkOS dashboard per environment. Staging uses WorkOS's default credentials and accepts the preview callback wildcard `https://*-auth.questionable-focus.workers.dev/callback/workos` (wildcards are staging-only; production is exact-match).
 - **Environment settings we rely on:** only Google and Microsoft OAuth enabled (no password, magic auth, passkeys or SSO); **MFA Off**, because "Required" makes social sign-ins enrol in TOTP, which our pages don't handle; email verification on (the "Check your email" step). WorkOS's own session (7-day maximum, 2-day inactivity) is only used at sign-in: we never refresh it, so a stored WorkOS session ID is usually expired and sign-out must tolerate that.
@@ -74,7 +74,7 @@ Same stack and conventions as hiking and dailies, so the three repos feel the sa
 |---|---|---|
 | Web and API | **React Router v8 (framework mode) on Workers**, `@cloudflare/vite-plugin`, Tailwind | Server-rendered pages; the OIDC endpoints are resource routes in the same Worker. |
 | Data | **D1** `auth-core` (production) and `auth-preview-core` (previews) | Accounts, app usage, one-time codes, sessions. |
-| Secrets | Worker secrets | `WORKOS_API_KEY`, `WORKOS_CLIENT_ID`, `SESSION_SECRET`, the ID-token signing key, one secret per registered app. |
+| Secrets | Worker secrets | `WORKOS_API_KEY`, `SESSION_SECRET`, the ID-token signing key, one secret per registered app. `WORKOS_CLIENT_ID` isn't secret, so it's in `vars`. |
 | Abuse | Workers Rate Limiting binding on `/authorize`, `/token` and the WorkOS callback | Social-only sign-in already rules out password guessing. |
 | Hosting | Custom domain `auth.questionablefocus.com`, Workers Free plan | `/api/health` reports the deployed commit, like the other apps. |
 | Tooling | pnpm, Node 24, TypeScript 7, oxlint, oxfmt, Vitest with `@cloudflare/vitest-plugin`, Playwright | Copied from hiking/dailies, not reinvented. |
@@ -115,7 +115,10 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 ### 1.7 Testing
 
 - **Outside-in.** Worker tests drive the auth service over HTTP; Playwright drives the sign-in pages. No hand-written mocks of WorkOS.
-- **The WorkOS emulator** ([`@workos/emulate`](https://github.com/workos/emulate)) stands in for WorkOS: a local, in-memory server that answers like the real API. Worker tests start one per test file with `createEmulator({ port: 0, seed })` and point the SDK at it (`apiHostname`, `port`, `https: false`). Playwright runs it with `--interactive`, so the provider step is a real (emulated) login page the test fills in.
+- **The WorkOS emulator** ([`@workos/emulate`](https://github.com/workos/emulate)) stands in for WorkOS: a local, in-memory server that answers like the real API.
+  - **Worker tests** share one emulator per run, not one per file. Tests run inside workerd, which can't start it, so a Vitest `globalSetup` starts it in Node with `createEmulator({ port: 0 })` and the Worker gets its URL as the `WORKOS_API_URL` binding. Bindings are fixed for the run, so a per-file emulator would need a different URL per file. The emulator is never reset, and test files run in parallel: every test seeds its own users through the API with unique emails (`seedWorkOSUser` adds a random suffix) and names who signs in with `login_hint`. Tests never assert on global emulator state, such as total user counts. (Resetting would also stop the emulator emitting `authentication.*` webhook events.)
+  - **Playwright** runs it with `--interactive` on a fixed port, seeded from `workos-emulate.config.yaml`, so the provider step is a real (emulated) sign-in page the test fills in. Typing an address it doesn't hold signs up a new user.
+  - **Its social sign-in, as found in A1.** `/user_management/authorize` ignores `provider`: without `--interactive` it redirects straight back with a code for the user named by `login_hint`, or else the first user. An unknown `login_hint` redirects back with `error=user_not_found` rather than creating a user, so Worker tests of a first sign-in seed the user first, and only Playwright covers true sign-up. `authentication_method` comes from the user's seeded `oauth_provider`, not from the requested provider. It checks the PKCE verifier and refuses a reused code (`invalid_grant`), accepts any client ID, and redirects only to `localhost` and the hosts it's told to allow.
 - **A fake app.** Tests include a tiny client app (a second Worker or a test route) that runs the full app side of 1.6, so the whole round trip, including the return to the original page, is tested end to end.
 - The emulator never runs in production or previews; previews use WorkOS staging.
 
@@ -137,8 +140,9 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 ### Milestone 0: foundations
 
 - [x] **A0 Repo skeleton.** React Router v8 Worker mirroring hiking/dailies: health endpoint, placeholder home page, lint/format/typecheck, Worker tests, Playwright, CI with `CI result`, Dependabot, deploy to `auth.questionablefocus.com`, README, CLAUDE.md.
-  - [ ] Then branch protection on `main` requiring `CI result`, and the `CLOUDFLARE_API_TOKEN` repository secret so the deploy job on `main` can run (it fails with a clear error until then).
-- [ ] **A1 WorkOS + emulator harness.** WorkOS client built from env (real API, or the emulator in tests and local dev). Vitest helper that starts a seeded emulator per test file; Playwright starts one in interactive mode; `pnpm dev` documents running one locally.
+  - [x] Then branch protection on `main` requiring `CI result`.
+  - [ ] And the `CLOUDFLARE_API_TOKEN` repository secret so the deploy job on `main` can run (it fails with a clear error until then).
+- [x] **A1 WorkOS + emulator harness.** WorkOS client built from env (real API, or the emulator in tests and local dev). Worker tests share one emulator per run, each test seeding its own unique users (see 1.7), with a test of the Google authorization round trip. Playwright starts one in interactive mode. `pnpm dev:workos` runs one locally, and the README covers running against the emulator or WorkOS staging. `WORKOS_CLIENT_ID` is in production `vars`; nothing in production calls WorkOS yet.
 
 ### Milestone 1: sign in at auth.questionablefocus.com
 
@@ -148,7 +152,7 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 
 ### Milestone 2: the apps use it
 
-- [ ] **A5 Production setup.** Activate WorkOS production billing (production is read-only until then), then the WorkOS production environment (redirect URI, SSO off), Google OAuth credentials and our own Azure app registration for Microsoft, secrets, real sign-in on production verified by the user.
+- [ ] **A5 Production setup.** Activate WorkOS production billing (production is read-only until then), then the WorkOS production environment (redirect URI, SSO off), Google OAuth credentials and our own Azure app registration for Microsoft, secrets, real sign-in on production verified by the user. Declare `WORKOS_API_KEY` in `secrets.required` in `wrangler.jsonc` and set it here, not before: until then a deploy would fail for want of it. (`WORKOS_API_URL` is an empty var so that `.dev.vars` can still override it once there's a `secrets` block.)
 - [ ] **A6 Client and guide.** A small shared client (sign-in redirect, callback, session cookie, refresh) and an integration guide in `docs/`.
 - [ ] **A7 Dailies signs in.** Sign in from dailies; claim the anonymous player for the account (dailies repo, coordinated from here).
 - [ ] **A8 Hiking signs in.** Sign in from hiking; saved plans and place-type preferences per account (hiking repo).
@@ -187,4 +191,5 @@ None right now: Q1–Q6 are answered (see the decisions log).
 | Q5 | **Signed in for 400 days on the auth service** (the browser cookie maximum) **and 30 days rolling per app**, with apps checking back with the auth service at least every 15 minutes. | 2026-12-30 |
 | Q6 | **Previews:** the auth service's own PR previews use WorkOS staging. App previews (hiking, dailies) sign in against a preview auth deployment that accepts only callback hosts pinned to that app's previews, with its own secrets and signing key. | 2026-12-30 |
 | — | **WorkOS MCP server in the repo** (`.mcp.json`, project scope) so coding agents can manage WorkOS configuration with each person's own WorkOS sign-in. Sandbox by default; production changes need the user's explicit go-ahead. | 2026-12-30 |
+| — | **One WorkOS emulator per Worker test run, never reset.** Each test seeds its own uniquely named users and names who signs in with `login_hint`; files run in parallel; no test asserts on global emulator state (see 1.7). Chosen over one emulator per file (not possible with run-wide bindings) and over a reset before each test (which serialised files and disabled auth webhook events). | 2026-12-30 |
 | — | **WorkOS staging configured** (via the WorkOS MCP): Google and Microsoft only, MFA off, redirect URIs for local dev and auth previews. Staging client `client_01JPJHZN8G9VCX2DJA6ETB34ZM`, production client `client_01JPJHZNHG6T1B14HSB7RC681R` (production waits on billing). | 2026-12-30 |

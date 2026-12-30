@@ -19,5 +19,11 @@
 
   "vars": {
     "APP_ENVIRONMENT": "production",
+    // The WorkOS production environment's client ID (not a secret). WORKOS_API_KEY joins as a required secret with
+    // PLAN.md A5, once WorkOS production is activated.
+    "WORKOS_CLIENT_ID": "client_01JPJHZNHG6T1B14HSB7RC681R",
+    // Empty means the real WorkOS API. Declared so .dev.vars can still point it at the emulator once a `secrets` block
+    // exists: wrangler then loads only declared keys from .dev.vars.
+    "WORKOS_API_URL": "",
   },
 }

@@ -1,0 +1,13 @@
+# What the local WorkOS emulator holds when it starts, for `pnpm dev:workos` and the Playwright tests. Made-up people on
+# a reserved domain. Its sign-in page lists them, and typing any other address signs up a new user.
+users:
+  - email: ada@example.com
+    first_name: Ada
+    last_name: Lovelace
+    email_verified: true
+    oauth_provider: GoogleOAuth
+  - email: grace@example.com
+    first_name: Grace
+    last_name: Hopper
+    email_verified: true
+    oauth_provider: MicrosoftOAuth
