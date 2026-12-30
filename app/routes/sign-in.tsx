@@ -5,7 +5,7 @@ import { GoogleLogo, MicrosoftLogo } from "~/components/provider-logos";
 import { SignInProblem } from "~/components/sign-in-problem";
 import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
 import { signedInAccount } from "~/lib/sessions.server";
-import { isSignInProvider, type SignInProvider } from "~/lib/sign-in-providers";
+import { isSignInProvider, SIGN_IN_PROVIDER_NAMES, type SignInProvider } from "~/lib/sign-in-providers";
 import { respondToSignInStep, startWorkOSSignIn } from "~/lib/workos-sign-in.server";
 
 import type { Route } from "./+types/sign-in";
@@ -29,9 +29,9 @@ export async function action({ request }: Route.ActionArgs) {
   return respondToSignInStep(await startWorkOSSignIn(request, provider));
 }
 
-const PROVIDER_BUTTONS: { provider: SignInProvider; label: string; Logo: () => React.ReactNode }[] = [
-  { provider: "google", label: "Continue with Google", Logo: GoogleLogo },
-  { provider: "microsoft", label: "Continue with Microsoft", Logo: MicrosoftLogo },
+const PROVIDER_BUTTONS: { provider: SignInProvider; Logo: () => React.ReactNode }[] = [
+  { provider: "google", Logo: GoogleLogo },
+  { provider: "microsoft", Logo: MicrosoftLogo },
 ];
 
 export default function SignIn({ loaderData, actionData }: Route.ComponentProps) {
@@ -46,7 +46,7 @@ export default function SignIn({ loaderData, actionData }: Route.ComponentProps)
         One account for every Questionable Focus app. New here? Continuing creates your Questionable Focus account.
       </p>
       <div className="mt-6 flex flex-col gap-3">
-        {PROVIDER_BUTTONS.map(({ provider, label, Logo }) => (
+        {PROVIDER_BUTTONS.map(({ provider, Logo }) => (
           // A whole-page POST, not a fetch, so the browser follows the redirect to the provider.
           <form key={provider} method="post">
             <CsrfField token={loaderData.csrfToken} />
@@ -56,7 +56,7 @@ export default function SignIn({ loaderData, actionData }: Route.ComponentProps)
               className="flex h-12 w-full items-center justify-center gap-3 rounded-lg border border-stone-300 bg-white px-4 font-medium text-stone-900 hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
             >
               <Logo />
-              {label}
+              Continue with {SIGN_IN_PROVIDER_NAMES[provider]}
             </button>
           </form>
         ))}

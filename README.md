@@ -11,11 +11,11 @@ Built:
 - Sign in and sign up with Google or Microsoft on our own page (`/sign-in`), through WorkOS. The first sign-in creates the Questionable Focus account
 - An account page at `/` (name, email, picture, sign out) for signed-in people, and a short explanation with a link to sign in for everyone else. Kept out of search results for now
 - Friendly pages when a sign-in doesn't finish: cancelled, the provider's error, an expired or mismatched sign-in, WorkOS unavailable. In production, until WorkOS production is set up (PLAN A5), sign-in says it isn't available yet
+- A rare "Confirm this is your email" step (`/check-email`) for when WorkOS can't confirm a person owns their inbox, for example the first time they sign in with a second provider: they enter the code WorkOS emailed them, once, to finish signing in
 - `GET /api/health`, reporting the environment, the deployed commit and the Worker version
 
 Planned:
 
-- A "Check your email" step for when WorkOS asks a person to prove their email address (A2b)
 - Sign in to any registered app and return to the page you left (OIDC-shaped authorization code + PKCE)
 - Staying signed in, signing out of one app or everywhere
 - A shared client and integration guide for apps
@@ -33,6 +33,8 @@ Code layout: `app/` is the React Router app (routes in `app/routes.ts`, server-o
 | `GET /sign-in` | The sign-in page: "Continue with Google" and "Continue with Microsoft". Sends a signed-in person to `/` |
 | `POST /sign-in` | Starts a sign-in with the chosen `provider` and redirects to it through WorkOS. "Sign-in isn't available yet" (503) while `WORKOS_API_KEY` is unset |
 | `GET /callback/workos` | Where WorkOS sends the person back. Starts a session and redirects to `/`, or explains what went wrong |
+| `GET /check-email` | The code entry page, when a sign-in is waiting for an emailed code. Otherwise "This sign-in has expired" |
+| `POST /check-email` | Finishes the sign-in with the `code`: redirects to `/`, asks again if the code is wrong, or says to start again if it has expired |
 | `POST /sign-out` | Revokes the session, clears its cookie and redirects to `/` |
 | `GET /api/health` | `{ "status": "ok", "environment": "production", "commit": "<sha>", "version": { "id", "deployedAt" } }`, never cached. `commit` is the Git commit the build came from (`APP_COMMIT_SHA` in CI, `git rev-parse HEAD` locally, `dev` outside a Git checkout) |
 
@@ -46,7 +48,7 @@ Code layout: `app/` is the React Router app (routes in `app/routes.ts`, server-o
 
 The SDK's `workerd` export uses `fetch` and Web Crypto and imports no `node:` modules.
 
-**Signing in.** The sign-in page's buttons POST to `/sign-in`, which records a `pending_sign_ins` row (hashed state, PKCE verifier, 10-minute expiry), sets the `__Host-qf_sign_in` cookie that finds it, and redirects to WorkOS's authorization URL for the provider. `/callback/workos` takes the row named by the cookie (once: it's deleted), checks the state, exchanges the code with the verifier, finds the account by WorkOS user ID (or creates it), updates its email, name and picture, and starts a new session in `__Host-qf_session` (400 days). Sign-out revokes the session and, in the background, the WorkOS session it started.
+**Signing in.** The sign-in page's buttons POST to `/sign-in`, which records a `pending_sign_ins` row (hashed state, PKCE verifier, 10-minute expiry), sets the `__Host-qf_sign_in` cookie that finds it, and redirects to WorkOS's authorization URL for the provider. `/callback/workos` takes the row named by the cookie (once: it's deleted), checks the state, exchanges the code with the verifier, finds the account by WorkOS user ID (or creates it), updates its email, name and picture, and starts a new session in `__Host-qf_session` (400 days). Rarely, WorkOS answers `email_verification_required` instead (for example, the first time someone who signed up with Google signs in with Microsoft), the callback pauses the sign-in in a new `pending_sign_ins` row holding WorkOS's pending token, found by a new `__Host-qf_sign_in` cookie, and sends the person to `/check-email` to enter the code WorkOS emailed them. Sign-out revokes the session and, in the background, the WorkOS session it started.
 
 **Data.** One D1 database, bound as `CORE_DB`: `auth-core` in production and `auth-preview-core` for PR previews (declared in `wrangler.jsonc`'s `previews` block, ready for when previews are set up). Tables: `accounts`, `pending_sign_ins` and `sessions` (PLAN 1.5). IDs are ULIDs, times ISO 8601 UTC strings, and session tokens, sign-in tokens and states are stored as SHA-256 hashes.
 
@@ -103,6 +105,7 @@ Leave out `WORKOS_API_URL`, or leave it empty. Staging accepts the redirect `htt
 
 - **Worker tests** share one WorkOS emulator for the run (`test/global-setup.ts`), bound to the Worker as `WORKOS_API_URL`. It's never emptied, and test files run in parallel, so each test seeds its own users with `seedWorkOSUser` (`test/support/workos-emulator.ts`), which makes every email unique, and names who signs in with `loginHint`. Tests never assert on what else the emulator holds, such as how many users. It redirects only to `localhost` and `auth.test`, the host the tests use.
 - **Production without WorkOS, and WorkOS failures** (`test/sign-in-without-workos.test.ts`) change the Worker's `env` for that file, as hiking's tests do: no API key, a key the emulator refuses, and an address nothing listens on. Miniflare logs that last one as "Network connection lost"; the Worker handles it.
+- **"Check your email"** (`test/check-email.test.ts`): the emulator only asks for an emailed code on password sign-ins, so the tests take its real `email_verification_required` from a password sign-in and hand it to the step the callback takes when the code exchange fails (`test/support/email-verification.ts`).
 - Each test file gets its own local D1, migrated before it runs (`test/support/apply-migrations.ts`).
 - **Playwright** starts the emulator with `--interactive`, so the provider step is a sign-in page that tests fill in, and points the app at it rather than at a developer's `.dev.vars` (unless Playwright reuses a server already running on its port). The emulator's page only signs in users it holds, so a sign-up test first adds the person to the emulator (`e2e/support/workos-emulator.ts`), as Google would know them.
 

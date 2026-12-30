@@ -40,12 +40,13 @@ export class TestBrowser {
       headers,
       redirect: "manual",
     });
-    this.#keepCookies(response);
+    this.acceptCookies(response.headers.getSetCookie());
     return response;
   }
 
-  #keepCookies(response: Response): void {
-    for (const setCookie of response.headers.getSetCookie()) {
+  /** Keeps cookies as if the service had just sent these `Set-Cookie` headers. */
+  acceptCookies(setCookies: string[]): void {
+    for (const setCookie of setCookies) {
       const [pair = "", ...attributes] = setCookie.split(";");
       const [name = "", ...value] = pair.trim().split("=");
       const expired = attributes.some((attribute) => attribute.trim().toLowerCase() === "max-age=0");

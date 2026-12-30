@@ -19,6 +19,12 @@ const PROBLEM_COPY: Record<Problem, { title: string; explanation: string; canRet
     explanation: "A sign-in works once, for 10 minutes, in the browser that started it. Start again to sign in.",
     canRetry: true,
   },
+  "code-expired": {
+    title: "That code has expired",
+    explanation:
+      "An emailed code works for 10 minutes and a few tries. Start signing in again and we'll email a new one.",
+    canRetry: true,
+  },
   unavailable: {
     title: "Sign-in isn't working right now",
     explanation: "We couldn't reach our sign-in service. Try again in a few minutes.",
