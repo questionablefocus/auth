@@ -3,8 +3,14 @@ import { data, redirect } from "react-router";
 import { CsrfField } from "~/components/csrf-field";
 import { GoogleLogo, MicrosoftLogo } from "~/components/provider-logos";
 import { SignInProblem } from "~/components/sign-in-problem";
-import { type AuthorizeRequest, checkAuthorizeRequest } from "~/lib/authorize-request.server";
+import {
+  authorizeUrl,
+  type AuthorizeRequest,
+  checkAuthorizeRequest,
+  urlAfterSignIn,
+} from "~/lib/authorize-request.server";
 import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
+import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
 import { signedInAccount } from "~/lib/sessions.server";
 import { isSignInProvider, SIGN_IN_PROVIDER_NAMES, type SignInProvider } from "~/lib/sign-in-providers";
 import { respondToSignInStep, startWorkOSSignIn } from "~/lib/workos-sign-in.server";
@@ -17,18 +23,20 @@ export function meta(): Route.MetaDescriptors {
 
 export async function loader({ request }: Route.LoaderArgs) {
   const appSignIn = appSignInOnThisPage(request);
-  if (await signedInAccount(request)) throw redirect(appSignIn ? `/authorize?${appSignIn.query}` : "/");
+  if (await signedInAccount(request)) throw redirect(urlAfterSignIn(appSignIn?.query ?? null));
   const { csrfToken, headers } = csrfTokenForForms(request);
   return data({ csrfToken, appName: appSignIn?.app.name ?? null }, { headers });
 }
 
 /** Sends the person to the provider they chose, through WorkOS, or explains why sign-in isn't available. */
 export async function action({ request }: Route.ActionArgs) {
+  await requireWithinSignInRateLimit(request, "sign-in");
   const form = await request.formData();
   await requireCsrfToken(request, form);
   const provider = form.get("provider");
   if (!isSignInProvider(provider)) throw data("That isn't a provider we sign in with.", { status: 400 });
-  return respondToSignInStep(await startWorkOSSignIn(request, provider, appSignInOnThisPage(request)));
+  const appSignIn = appSignInOnThisPage(request);
+  return respondToSignInStep(await startWorkOSSignIn(request, provider, appSignIn?.query ?? null));
 }
 
 /**
@@ -40,7 +48,7 @@ function appSignInOnThisPage(request: Request): AuthorizeRequest | null {
   const search = new URL(request.url).searchParams;
   if (!search.has("client_id")) return null;
   const check = checkAuthorizeRequest(search);
-  if (check.outcome !== "valid") throw redirect(`/authorize?${search}`);
+  if (check.outcome !== "valid") throw redirect(authorizeUrl(search.toString()));
   return check.request;
 }
 

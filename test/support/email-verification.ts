@@ -6,7 +6,7 @@ import type { SignInProvider } from "~/lib/sign-in-providers";
 import { stepAfterRefusedSignIn } from "~/lib/workos-sign-in.server";
 import { createWorkOSClient } from "~/lib/workos.server";
 
-import type { TestBrowser } from "./browser";
+import { TEST_ORIGIN, type TestBrowser } from "./browser";
 import { seedWorkOSUser } from "./workos-emulator";
 
 /**
@@ -35,18 +35,17 @@ export async function leaveBrowserAtCheckEmail(
 
   const step = await stepAfterRefusedSignIn(
     emailVerificationRequired,
-    { provider, codeVerifier: "not used", authorizeRequest: appSignInUrl ? pausedAppSignIn(appSignInUrl) : null },
+    {
+      provider,
+      codeVerifier: "not used",
+      appSignInQuery: appSignInUrl ? new URL(appSignInUrl, TEST_ORIGIN).search.slice(1) : null,
+    },
     [],
   );
 
   expect(step).toMatchObject({ redirectTo: "/check-email" });
   browser.acceptCookies(step.cookies);
   return { user, code: await codeEmailedTo(emailVerificationRequired) };
-}
-
-/** How `pending_sign_ins.authorize_request` holds an app sign-in: its /authorize parameters. */
-function pausedAppSignIn(appSignInUrl: string): string {
-  return JSON.stringify(Object.fromEntries(new URL(appSignInUrl, "https://auth.test").searchParams));
 }
 
 async function codeEmailedTo(emailVerificationRequired: unknown): Promise<string> {

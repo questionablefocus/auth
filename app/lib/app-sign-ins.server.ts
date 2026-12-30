@@ -9,6 +9,8 @@ import { newUlid } from "./ulid.server";
 
 /** How long an app has to redeem a code at /token (PLAN 1.5). */
 const AUTHORIZATION_CODE_LIFETIME_SECONDS = 60;
+/** How long a code is kept after it expires, so a replay is still recognised as one. */
+const EXPIRED_CODE_RETENTION_SECONDS = 24 * 60 * 60;
 
 /** Q1: an open app lets every account in; an invite-only one only the accounts listed in `app_access`. */
 export async function mayUseApp(app: RegisteredApp, accountId: string): Promise<boolean> {
@@ -29,13 +31,16 @@ export async function hasUsedApp(app: RegisteredApp, accountId: string): Promise
 
 /**
  * Signs the session's account in to the app: records that it uses the app and issues a one-time code (stored hashed,
- * for 60 seconds), in one write. Returns the app's callback with the code and the app's `state`.
+ * for 60 seconds), in one write that also clears out long-expired codes. Returns the app's callback with the code and
+ * the app's `state`.
  */
 export async function continueToApp(session: SignedInSession, request: AuthorizeRequest): Promise<string> {
   const code = newToken();
   const now = new Date();
   const expiresAt = new Date(now.getTime() + AUTHORIZATION_CODE_LIFETIME_SECONDS * 1000);
+  const longExpired = new Date(now.getTime() - EXPIRED_CODE_RETENTION_SECONDS * 1000);
   await env.CORE_DB.batch([
+    env.CORE_DB.prepare("DELETE FROM authorization_codes WHERE expires_at <= ?").bind(longExpired.toISOString()),
     env.CORE_DB.prepare(
       `INSERT INTO app_usage (account_id, app_id, first_signed_in_at, last_signed_in_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (account_id, app_id) DO UPDATE SET last_signed_in_at = excluded.last_signed_in_at`,

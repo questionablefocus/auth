@@ -220,6 +220,16 @@ describe("rate limiting", () => {
     expect(refused.status).toBe(429);
     expect((await new TestBrowser().get(url)).status).toBe(302);
   });
+
+  it("counts an IPv6 /64 network as one sender, since its owner can rotate through all of it", async () => {
+    const browser = new TestBrowser("2001:db8:1:2:3:4:5:6");
+    const { url } = await appSignInLink();
+    await Promise.all(Array.from({ length: 60 }, async () => browser.get(url)));
+
+    const sameNetwork = await new TestBrowser("2001:db8:1:2::9").get(url);
+
+    expect(sameNetwork.status).toBe(429);
+  });
 });
 
 async function expectRefusedOnOurOwnPage(response: Response) {

@@ -12,7 +12,9 @@ export const TEST_ORIGIN = "https://auth.test";
  */
 export class TestBrowser {
   readonly #cookies = new Map<string, string>();
-  readonly ipAddress = randomDocumentationAddress();
+
+  /** The browser's IP address, as Cloudflare reports it to the Worker. */
+  constructor(readonly ipAddress = randomDocumentationAddress()) {}
 
   async get(pathOrUrl: string): Promise<Response> {
     return this.#send(pathOrUrl, { method: "GET" });

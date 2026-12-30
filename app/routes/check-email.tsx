@@ -15,7 +15,7 @@ export function meta(): Route.MetaDescriptors {
 
 export async function loader({ request }: Route.LoaderArgs) {
   const awaiting = await signInAwaitingEmailCode(request);
-  if (!awaiting) return respondToSignInStep({ problem: "expired", cookies: [] });
+  if (!awaiting) return respondToSignInStep({ problem: "expired", cookies: [], appSignInQuery: null });
   const { csrfToken, headers } = csrfTokenForForms(request);
   return data({ ...awaiting, csrfToken }, { headers });
 }

@@ -3,15 +3,10 @@ import { data, redirect } from "react-router";
 import { AccountSummary } from "~/components/account-summary";
 import { CsrfField } from "~/components/csrf-field";
 import { continueToApp, hasUsedApp, mayUseApp } from "~/lib/app-sign-ins.server";
-import {
-  type AuthorizeRequest,
-  type AuthorizeRequestCheck,
-  checkAuthorizeRequest,
-  signInUrlFor,
-} from "~/lib/authorize-request.server";
+import { type AuthorizeRequest, checkAuthorizeRequest, signInUrl } from "~/lib/authorize-request.server";
 import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
 import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
-import { type SignedInAccount, type SignedInSession, signedInSession } from "~/lib/sessions.server";
+import { type SignedInAccount, signedInSession } from "~/lib/sessions.server";
 import { signOutThisBrowser } from "~/lib/workos-sign-in.server";
 
 import type { Route } from "./+types/authorize";
@@ -25,61 +20,72 @@ export function meta(): Route.MetaDescriptors {
  * who has used the app before goes straight back to it with a code; otherwise they're asked "Continue to <app> as …?".
  */
 export async function loader({ request }: Route.LoaderArgs) {
-  await requireWithinSignInRateLimit(request, "authorize");
-  const check = checkAuthorizeRequest(new URL(request.url).searchParams);
-  if (check.outcome !== "valid") return refuseAuthorizeRequest(check);
-  const appSignIn = check.request;
-  const session = await signedInSession(request);
-  if (!session) return redirect(signInUrlFor(appSignIn));
-  if (!(await mayUseApp(appSignIn.app, session.accountId))) return noAccessPage(appSignIn, session, request);
+  const checked = await checkedAppSignIn(request);
+  if (checked.refusal) return checked.refusal;
+  const { appSignIn } = checked;
+  const admitted = await sessionAdmittedTo(appSignIn, request);
+  if (admitted.refusal) return admitted.refusal;
+  const { session } = admitted;
   if (await hasUsedApp(appSignIn.app, session.accountId)) return redirect(await continueToApp(session, appSignIn));
 
   const { csrfToken, headers } = csrfTokenForForms(request);
-  return data({ page: "continue", appName: appSignIn.app.name, account: session.account, csrfToken } as const, {
+  return data({ view: "continue", appName: appSignIn.app.name, account: session.account, csrfToken } as const, {
     headers,
   });
 }
 
 /** "Continue" signs the person in to the app; "Not you?" signs them out here and starts signing in again. */
 export async function action({ request }: Route.ActionArgs) {
-  await requireWithinSignInRateLimit(request, "authorize");
   const form = await request.formData();
   await requireCsrfToken(request, form);
-  const check = checkAuthorizeRequest(new URL(request.url).searchParams);
-  if (check.outcome !== "valid") return refuseAuthorizeRequest(check);
-  const appSignIn = check.request;
-  if (form.get("intent") === "not-you") {
-    return redirect(signInUrlFor(appSignIn), { headers: { "Set-Cookie": await signOutThisBrowser(request) } });
+  const checked = await checkedAppSignIn(request);
+  if (checked.refusal) return checked.refusal;
+  const { appSignIn } = checked;
+  const intent = form.get("intent");
+  if (intent === "not-you") {
+    return redirect(signInUrl(appSignIn.query), { headers: { "Set-Cookie": await signOutThisBrowser(request) } });
   }
-  const session = await signedInSession(request);
-  if (!session) return redirect(signInUrlFor(appSignIn));
-  if (!(await mayUseApp(appSignIn.app, session.accountId))) return noAccessPage(appSignIn, session, request);
-  return redirect(await continueToApp(session, appSignIn));
+  if (intent !== "continue") throw data("That isn't something this page does.", { status: 400 });
+  const admitted = await sessionAdmittedTo(appSignIn, request);
+  if (admitted.refusal) return admitted.refusal;
+  return redirect(await continueToApp(admitted.session, appSignIn));
 }
 
 /**
- * A link from no registered app, or to a callback the app hasn't registered, is refused on our own page and never
- * redirected anywhere. Other problems go back to the app as an OAuth error.
+ * The request's app sign-in, within the rate limit. A link from no registered app, or to a callback the app hasn't
+ * registered, is refused on our own page (`refusal`) and never redirected anywhere. Other problems go back to the app
+ * as an OAuth error.
  */
-function refuseAuthorizeRequest(check: Exclude<AuthorizeRequestCheck, { outcome: "valid" }>) {
-  if (check.outcome === "error") return redirect(check.redirectTo);
-  return data({ page: "invalid-link" } as const, { status: 400 });
+async function checkedAppSignIn(request: Request) {
+  await requireWithinSignInRateLimit(request, "authorize");
+  const check = checkAuthorizeRequest(new URL(request.url).searchParams);
+  if (check.outcome === "error") throw redirect(check.redirectTo);
+  if (check.outcome === "invalid-link") return { refusal: data({ view: "invalid-link" } as const, { status: 400 }) };
+  return { appSignIn: check.request };
 }
 
-/** Q1: an account the app doesn't allow is told so here, rather than sent to the app with its details. */
-function noAccessPage(appSignIn: AuthorizeRequest, session: SignedInSession, request: Request) {
+/**
+ * The session that may continue to the app. Signed out, the person signs in first. An account the app doesn't allow
+ * (Q1) is told so here, rather than sent to the app with its details.
+ */
+async function sessionAdmittedTo(appSignIn: AuthorizeRequest, request: Request) {
+  const session = await signedInSession(request);
+  if (!session) throw redirect(signInUrl(appSignIn.query));
+  if (await mayUseApp(appSignIn.app, session.accountId)) return { session };
   const { csrfToken, headers } = csrfTokenForForms(request);
   const { name: appName, homeUrl } = appSignIn.app;
-  return data({ page: "no-access", appName, homeUrl, account: session.account, csrfToken } as const, {
-    status: 403,
-    headers,
-  });
+  return {
+    refusal: data({ view: "no-access", appName, homeUrl, account: session.account, csrfToken } as const, {
+      status: 403,
+      headers,
+    }),
+  };
 }
 
 export default function Authorize({ loaderData, actionData }: Route.ComponentProps) {
   const page = actionData ?? loaderData;
-  if (page.page === "invalid-link") return <InvalidLinkPage />;
-  if (page.page === "no-access") return <NoAccessPage {...page} />;
+  if (page.view === "invalid-link") return <InvalidLinkPage />;
+  if (page.view === "no-access") return <NoAccessPage {...page} />;
   return <ContinuePage {...page} />;
 }
 

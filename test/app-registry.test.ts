@@ -38,7 +38,7 @@ describe("which callbacks each environment accepts", () => {
     ["production", "a PR preview", "hiking", HIKING_PREVIEW],
     ["production", "plain http", "hiking", "http://hiking.questionablefocus.com/auth/callback"],
     ["production", "the fake app", "fake-app", "http://localhost:8788/auth/callback"],
-    ["production (when APP_ENVIRONMENT is mistyped)", "localhost", "hiking", HIKING_LOCAL],
+    ["prod", "localhost (a mistyped setting is production)", "hiking", HIKING_LOCAL],
     ["preview", "localhost", "hiking", HIKING_LOCAL],
     [
       "preview",
@@ -60,8 +60,9 @@ describe("which callbacks each environment accepts", () => {
     ],
     ["preview", "the fake app", "fake-app", "http://localhost:8788/auth/callback"],
     ["development", "a production callback", "hiking", HIKING_PRODUCTION],
+    ["development", "a port that doesn't exist", "hiking", "http://localhost:99999/auth/callback"],
   ])("%s refuses %s", async (environment, _, clientId, callback) => {
-    Object.assign(workerEnv, { APP_ENVIRONMENT: environment.startsWith("production (") ? "prod" : environment });
+    Object.assign(workerEnv, { APP_ENVIRONMENT: environment });
 
     const response = await new TestBrowser().get(
       (await appSignInLink({ client_id: clientId, redirect_uri: callback })).url,

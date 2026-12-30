@@ -96,8 +96,12 @@ export function findApp(clientId: string, environment: AppEnvironment): Register
   return apps.find((app) => app.id === clientId);
 }
 
-/** Whether `redirectUri` is one of the app's callbacks in this environment: exactly, or matching the whole pattern. */
+/**
+ * Whether `redirectUri` is one of the app's callbacks in this environment: exactly, or matching the whole pattern (and a
+ * URL we can redirect to, which a pattern alone doesn't promise: localhost:99999 isn't one).
+ */
 export function isRegisteredCallback(app: RegisteredApp, redirectUri: string, environment: AppEnvironment): boolean {
+  if (!URL.canParse(redirectUri)) return false;
   if (environment === "production") return app.callbacks.production.some((callback) => callback === redirectUri);
   return app.callbacks[environment].some((pattern) => pattern.test(redirectUri));
 }

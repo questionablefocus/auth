@@ -28,7 +28,10 @@ export interface AuthorizeRequest {
   state: string;
   codeChallenge: string;
   nonce: string | null;
-  /** The request's own parameters, to carry it through signing in and back to /authorize. */
+  /**
+   * The request's own parameters, as a query string: how it's carried through signing in (in the sign-in page's URL,
+   * then `pending_sign_ins.authorize_request`) and back to /authorize.
+   */
   query: string;
 }
 
@@ -79,28 +82,22 @@ export function checkAuthorizeRequest(search: URLSearchParams): AuthorizeRequest
   };
 }
 
-/** Where a signed-out person goes to sign in, carrying the request so it resumes afterwards. */
-export function signInUrlFor(request: AuthorizeRequest): string {
-  return `/sign-in?${request.query}`;
+/** /authorize for an app sign-in's query. It checks the whole request again every time. */
+export function authorizeUrl(appSignInQuery: string): string {
+  return `/authorize?${appSignInQuery}`;
 }
 
-/** The request as `pending_sign_ins.authorize_request` holds it while the person signs in. */
-export function pausedAuthorizeRequest(request: AuthorizeRequest): string {
-  return JSON.stringify(Object.fromEntries(new URLSearchParams(request.query)));
+/**
+ * The sign-in page, carrying the app sign-in (if any) so it resumes afterwards: for a signed-out person, "Not you?",
+ * and "Try again" after a sign-in that didn't finish.
+ */
+export function signInUrl(appSignInQuery: string | null): string {
+  return appSignInQuery ? `/sign-in?${appSignInQuery}` : "/sign-in";
 }
 
-/** Where a finished sign-in goes: back to the paused /authorize request, which checks it all again, or the account. */
-export function urlAfterSignIn(pausedRequest: string | null): string {
-  return pausedRequest ? `/authorize?${queryOfPaused(pausedRequest)}` : "/";
-}
-
-/** Where "Try again" goes after a sign-in that didn't finish: signing in again, still for the paused app sign-in. */
-export function retryUrlFor(pausedRequest: string | null): string {
-  return pausedRequest ? `/sign-in?${queryOfPaused(pausedRequest)}` : "/sign-in";
-}
-
-function queryOfPaused(pausedRequest: string): URLSearchParams {
-  return new URLSearchParams(JSON.parse(pausedRequest) as Record<string, string>);
+/** Where a finished sign-in goes: back to the app sign-in it paused, or the account. */
+export function urlAfterSignIn(appSignInQuery: string | null): string {
+  return appSignInQuery ? authorizeUrl(appSignInQuery) : "/";
 }
 
 /** The app's callback with an authorization code (or an `error`), and its `state`. */
