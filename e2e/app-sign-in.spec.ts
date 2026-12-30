@@ -32,7 +32,7 @@ test("after signing out of an app, signing in again asks who's continuing, even 
   const email = await newPersonAtTheProvider("Caroline", "Herschel");
   await signUpToTheFakeApp(page, email);
 
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "You've signed out of Fake App" })).toBeVisible();
   await page.goto(`${FAKE_APP_URL}/plans/mine`);
   await page.getByRole("link", { name: "Sign in" }).click();
@@ -50,7 +50,7 @@ test("“Not you?” lets the next person on the device sign in as themselves", 
   const caroline = await newPersonAtTheProvider("Caroline", "Herschel");
   const william = await newPersonAtTheProvider("William", "Herschel");
   await signUpToTheFakeApp(page, caroline);
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
 
   await page.getByRole("link", { name: "Sign in again" }).click();
   await page.getByRole("button", { name: "Not you?" }).click();
@@ -76,12 +76,39 @@ test("“Sign out of all apps” on the account page signs the app out when it n
   }).toPass({ timeout: 10_000 });
 });
 
+test("signing out of all apps from an app comes back to the app, signed out of every app", async ({ page }) => {
+  const email = await newPersonAtTheProvider("Caroline", "Herschel");
+  await signUpToTheFakeApp(page, email);
+
+  await page.getByRole("button", { name: "Sign out of all apps" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Sign out of all Questionable Focus apps?" })).toBeVisible();
+  await page.getByRole("button", { name: "Sign out of all apps" }).click();
+
+  await expect(page).toHaveURL(`${FAKE_APP_URL}/`);
+  await expect(page.getByText("Not signed in")).toBeVisible();
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+});
+
+test("the app is signed out at once, even if the person then stays signed in to the other apps", async ({ page }) => {
+  const email = await newPersonAtTheProvider("Caroline", "Herschel");
+  await signUpToTheFakeApp(page, email);
+
+  await page.getByRole("button", { name: "Sign out of all apps" }).click();
+  await page.getByRole("link", { name: "Stay signed in and go back to Fake App" }).click();
+
+  await expect(page).toHaveURL(`${FAKE_APP_URL}/`);
+  await expect(page.getByText("Not signed in")).toBeVisible();
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Sign out of all apps" })).toBeVisible();
+});
+
 test("an app's signed-out page offers to sign out of all apps, then comes back to the app", async ({ page }) => {
   const email = await newPersonAtTheProvider("Caroline", "Herschel");
   await signUpToTheFakeApp(page, email);
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
 
-  await page.getByRole("link", { name: "Sign out of all Questionable Focus apps" }).click();
+  await page.getByRole("button", { name: "Sign out of all apps" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Sign out of all Questionable Focus apps?" })).toBeVisible();
   await page.getByRole("button", { name: "Sign out of all apps" }).click();
 

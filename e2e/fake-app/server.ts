@@ -4,11 +4,12 @@
  * of the Worker, so production can't reach it; the auth service only knows it as `fake-app` in development.
  *
  * - Any page shows who's signed in, or a "Sign in" link that remembers the page.
- * - `/auth/sign-in`, `/auth/callback` and `POST /auth/sign-out` are the client's three routes, as
- *   docs/integrating-an-app.md sets them up.
+ * - `/auth/sign-in`, `/auth/callback`, `POST /auth/sign-out` and `POST /auth/sign-out-of-all-apps` are the client's
+ *   routes, as docs/integrating-an-app.md sets them up.
  * - Every page reads the session, which the client checks with the auth service once it's older than
  *   `FAKE_APP_REFRESH_SECONDS` (short in the tests).
- * - `/signed-out` links to the auth service's "Sign out of all Questionable Focus apps?" page.
+ * - Signed-in pages offer "Sign out" (of this app) and "Sign out of all apps", and `/signed-out` offers the second,
+ *   which goes on to the auth service's "Sign out of all Questionable Focus apps?" page.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
@@ -48,7 +49,8 @@ async function handle(request: Request): Promise<Response> {
   if (pathname === "/auth/sign-out" && request.method === "POST") {
     return auth.signOut(request, { redirectTo: "/signed-out" });
   }
-  if (pathname === "/signed-out") return signedOutPage(request);
+  if (pathname === "/auth/sign-out-of-all-apps" && request.method === "POST") return auth.signOutOfAllApps(request);
+  if (pathname === "/signed-out") return signedOutPage();
   return anyPage(request);
 }
 
@@ -66,17 +68,20 @@ async function anyPage(request: Request): Promise<Response> {
   const { session, headers } = await auth.getSession(request);
   const body = session
     ? `<p>Signed in as ${escapeHtml(session.name ?? session.email)} (${escapeHtml(session.email)})</p>
-       <form method="post" action="/auth/sign-out"><button>Sign out</button></form>`
+       <form method="post" action="/auth/sign-out"><button>Sign out</button></form>
+       ${SIGN_OUT_OF_ALL_APPS_FORM}`
     : `<p>Not signed in</p>
        <a href="/auth/sign-in?return_to=${encodeURIComponent(pathname)}">Sign in</a>`;
   return page(`Fake App: ${pathname}`, body, { headers });
 }
 
-function signedOutPage(request: Request): Response {
+const SIGN_OUT_OF_ALL_APPS_FORM = `<form method="post" action="/auth/sign-out-of-all-apps"><button>Sign out of all apps</button></form>`;
+
+function signedOutPage(): Response {
   return page(
     "You've signed out of Fake App",
     `<a href="/auth/sign-in?return_to=%2F">Sign in again</a>
-     <p><a href="${escapeHtml(auth.signOutOfAllAppsUrl(request))}">Sign out of all Questionable Focus apps</a></p>`,
+     <p>Signed in to other Questionable Focus apps too?</p>${SIGN_OUT_OF_ALL_APPS_FORM}`,
   );
 }
 

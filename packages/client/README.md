@@ -12,9 +12,12 @@ It's published to GitHub Packages as a private package, so installing it needs a
 then:
 
 ```sh
-gh auth refresh -s read:packages
-export NODE_AUTH_TOKEN=$(gh auth token)
-pnpm add @questionablefocus/auth-client@^0.1.0
+gh auth refresh -s read:packages   # once
+NODE_AUTH_TOKEN=$(gh auth token) pnpm add @questionablefocus/auth-client@^0.2.0
 ```
+
+and pass the token the same way to every install (`NODE_AUTH_TOKEN=$(gh auth token) pnpm install`).
+
+`@questionablefocus/auth-client/cookies` (the session cookie's name, `carriesSessionCookie`, `addSessionCookies`) and `@questionablefocus/auth-client/errors` (`SignInError`) don't load the client's OAuth library, for edge caches and apps whose sign-in may be off. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 See [docs/integrating-an-app.md](https://github.com/questionablefocus/auth/blob/main/docs/integrating-an-app.md) for CI, how to use the client, and how it's released.

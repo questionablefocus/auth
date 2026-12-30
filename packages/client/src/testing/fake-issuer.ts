@@ -7,6 +7,7 @@
  */
 import * as oauth from "oauth4webapi";
 
+import { readCookie } from "../cookie-headers.ts";
 import { type Endpoints, endpointsOf } from "../endpoints.ts";
 import { newSigningKey, type SigningKey, signJwt } from "./signing.ts";
 
@@ -325,14 +326,6 @@ function basicCredentialsOf(request: Request): [string, string] | null {
 
 function formDecoded(value: string): string {
   return decodeURIComponent(value.replaceAll("+", " "));
-}
-
-function readCookie(request: Request, name: string): string | undefined {
-  for (const pair of (request.headers.get("Cookie") ?? "").split(";")) {
-    const [key, ...value] = pair.trim().split("=");
-    if (key === name) return value.join("=");
-  }
-  return undefined;
 }
 
 function oauthError(error: string, status = 400): Response {

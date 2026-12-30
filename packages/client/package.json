@@ -1,6 +1,6 @@
 {
   "name": "@questionablefocus/auth-client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Signs people in to a Questionable Focus app through auth.questionablefocus.com",
   "license": "UNLICENSED",
   "repository": {
@@ -10,13 +10,22 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./cookies": {
+      "types": "./dist/cookies.d.ts",
+      "default": "./dist/cookies.js"
+    },
+    "./errors": {
+      "types": "./dist/sign-in-error.d.ts",
+      "default": "./dist/sign-in-error.js"
     },
     "./testing": {
       "types": "./dist/testing/fake-issuer.d.ts",
