@@ -68,7 +68,7 @@ The SDK's `workerd` export uses `fetch` and Web Crypto and imports no `node:` mo
 
 **Data.** One D1 database, bound as `CORE_DB`: `auth-core` in production and `auth-preview-core` for PR previews (declared in `wrangler.jsonc`'s `previews` block, ready for when previews are set up). Tables: `accounts`, `pending_sign_ins`, `sessions`, `app_usage`, `app_access` and `authorization_codes` (PLAN 1.5). IDs are ULIDs, times ISO 8601 UTC strings, and session tokens, sign-in tokens, states and authorization codes are stored as SHA-256 hashes.
 
-**Rate limits.** The `SIGN_IN_REQUESTS` binding ([Workers Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)) allows 60 requests a minute from one sender (an IPv4 address, or an IPv6 /64) to each of `POST /sign-in`, `/authorize`, `/callback/workos`, `POST /check-email` and `POST /token`, then answers 429.
+**Rate limits.** The `SIGN_IN_REQUESTS` binding ([Workers Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)) allows 60 requests a minute from one sender (an IPv4 address, or an IPv6 /64) to each of `POST /sign-in`, `/authorize`, `/callback/workos`, `POST /check-email`, `POST /token` and `/userinfo`, then answers 429.
 
 **Security headers.** `workers/app.ts` adds `Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` to every response the Worker gives (static assets are served before it). Every cookie is `__Host-` prefixed, `HttpOnly`, `Secure` and `SameSite=Lax`. Every POST form carries a CSRF token, checked against the `__Host-qf_csrf` cookie.
 

@@ -250,13 +250,53 @@ describe("/userinfo", () => {
 
     const missing = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`);
     const refused = [await userInfo("not-a-token"), await userInfo(id_token)];
+    const lowerCase = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+      headers: { Authorization: "bearer not-a-token" },
+    });
+    refused.push(lowerCase);
 
     expect(missing.status).toBe(401);
     expect(missing.headers.get("WWW-Authenticate")).toBe('Bearer realm="auth"');
+    expect(await missing.json()).toEqual({});
     for (const response of refused) {
       expect(response.status).toBe(401);
       expect(response.headers.get("WWW-Authenticate")).toContain('error="invalid_token"');
     }
+  });
+
+  it.each([
+    [
+      "a changed claim",
+      (token: string) => withPart(token, 1, (claims) => ({ ...claims, sub: "01JPJHZN8G9VCX2DJA6ETB34ZM" })),
+    ],
+    ["an unknown key", (token: string) => withPart(token, 0, (header) => ({ ...header, kid: "someone-elses" }))],
+    [
+      "alg none",
+      (token: string) =>
+        `${withPart(token, 0, (header) => ({ ...header, alg: "none" }))
+          .split(".")
+          .slice(0, 2)
+          .join(".")}.`,
+    ],
+    ["alg HS256", (token: string) => withPart(token, 0, (header) => ({ ...header, alg: "HS256" }))],
+    ["a short signature", (token: string) => token.slice(0, -10)],
+  ])("refuses an access token with %s", async (_, forge) => {
+    const accessToken = await accessTokenFor(await seedWorkOSUser({ email: "ada@example.com" }));
+
+    const refused = await userInfo(forge(accessToken));
+
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("WWW-Authenticate")).toContain('error="invalid_token"');
+  });
+
+  it("refuses an access token issued by another origin, such as a preview", async () => {
+    const accessToken = await accessTokenFor(await seedWorkOSUser({ email: "ada@example.com" }));
+
+    const elsewhere = await exports.default.fetch("https://auth-preview.test/userinfo", {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    expect(elsewhere.status).toBe(401);
   });
 
   it("refuses an access token after 5 minutes, or once the person has signed out", async () => {
@@ -349,6 +389,20 @@ async function userInfo(accessToken: string, method: "GET" | "POST" = "GET"): Pr
     method,
     headers: { Authorization: `Bearer ${accessToken}` },
   });
+}
+
+/** `token` with one of its parts (0 the header, 1 the claims) rewritten, keeping the original signature. */
+function withPart(token: string, index: 0 | 1, change: (part: Record<string, unknown>) => Record<string, unknown>) {
+  const parts = token.split(".");
+  const decoded = JSON.parse(atob((parts[index] ?? "").replaceAll("-", "+").replaceAll("_", "/"))) as Record<
+    string,
+    unknown
+  >;
+  parts[index] = btoa(JSON.stringify(change(decoded)))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+  return parts.join(".");
 }
 
 async function expectRefused(response: Response, status: number, error: string) {

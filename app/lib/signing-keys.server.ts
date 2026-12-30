@@ -139,7 +139,12 @@ async function verifiedClaims(
   const key = keys.find((each) => each.published.kid === header.kid);
   if (!key) return null;
   const signingInput = new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`);
-  return (await crypto.subtle.verify(ECDSA_SHA256, key.publicKey, signature, signingInput)) ? claims : null;
+  try {
+    return (await crypto.subtle.verify(ECDSA_SHA256, key.publicKey, signature, signingInput)) ? claims : null;
+  } catch {
+    // A signature of the wrong length, say: not ours, whichever way the runtime reports it.
+    return null;
+  }
 }
 
 function base64UrlJson(value: unknown): string {

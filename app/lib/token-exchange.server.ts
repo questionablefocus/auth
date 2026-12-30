@@ -137,7 +137,7 @@ function clientCredentialsOf(request: Request, form: FormData): ClientCredential
 
 /** RFC 6749 2.3.1: the client ID and secret, each form-urlencoded, as HTTP Basic credentials. */
 function basicCredentialsOf(authorization: string | null): { clientId: string; clientSecret: string } | null {
-  const encoded = authorization?.match(/^Basic ([A-Za-z0-9+/=]+)$/)?.[1];
+  const encoded = authorization?.match(/^Basic ([A-Za-z0-9+/=]+)$/i)?.[1];
   if (!encoded) return null;
   try {
     const [id, ...secret] = atob(encoded).split(":");
