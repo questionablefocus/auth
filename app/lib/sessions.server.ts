@@ -9,6 +9,8 @@ const SESSION_LIFETIME_SECONDS = 400 * 24 * 60 * 60;
 
 export interface SignedInAccount {
   email: string;
+  /** Whether WorkOS has confirmed the email address. */
+  emailVerified: boolean;
   name: string | null;
   pictureUrl: string | null;
 }
@@ -51,17 +53,27 @@ export interface SignedInSession {
 export async function signedInSession(request: Request): Promise<SignedInSession | null> {
   const token = readCookie(request, SESSION_COOKIE);
   if (!isWellFormedToken(token)) return null;
+  return liveSessionWhere("sessions.token_hash = ?", await sha256Hex(token));
+}
+
+/** The session `sessionId`, for `accountId`, if it's still live: a code or access token issued in it is still good. */
+export async function liveSession(sessionId: string, accountId: string): Promise<SignedInSession | null> {
+  return liveSessionWhere("sessions.id = ? AND accounts.id = ?", sessionId, accountId);
+}
+
+/** The one place that decides a session is live: not revoked, not expired. */
+async function liveSessionWhere(condition: string, ...values: string[]): Promise<SignedInSession | null> {
   const row = await env.CORE_DB.prepare(
-    `SELECT sessions.id AS sessionId, accounts.id AS accountId, accounts.email, accounts.name,
-            accounts.picture_url AS pictureUrl
+    `SELECT sessions.id AS sessionId, accounts.id AS accountId, accounts.email, accounts.email_verified AS emailVerified,
+            accounts.name, accounts.picture_url AS pictureUrl
      FROM sessions JOIN accounts ON accounts.id = sessions.account_id
-     WHERE sessions.token_hash = ? AND sessions.revoked_at IS NULL AND sessions.expires_at > ?`,
+     WHERE ${condition} AND sessions.revoked_at IS NULL AND sessions.expires_at > ?`,
   )
-    .bind(await sha256Hex(token), new Date().toISOString())
-    .first<{ sessionId: string; accountId: string } & SignedInAccount>();
+    .bind(...values, new Date().toISOString())
+    .first<{ sessionId: string; accountId: string; emailVerified: number } & Omit<SignedInAccount, "emailVerified">>();
   if (!row) return null;
-  const { sessionId, accountId, email, name, pictureUrl } = row;
-  return { sessionId, accountId, account: { email, name, pictureUrl } };
+  const { sessionId, accountId, email, emailVerified, name, pictureUrl } = row;
+  return { sessionId, accountId, account: { email, emailVerified: emailVerified === 1, name, pictureUrl } };
 }
 
 /** The account signed in with this request's session cookie, if its session is live. */

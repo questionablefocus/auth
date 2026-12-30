@@ -5,8 +5,8 @@ import { newUlid } from "./ulid.server";
 
 /**
  * The account for this WorkOS user, created on their first sign-in, with its email (and whether WorkOS has confirmed
- * it), name and picture brought up to date. Found by WorkOS user ID only, never by email: WorkOS decides which sign-ins are the same person (PLAN 1.3).
- * Returns the account ID.
+ * it), name and picture brought up to date. Found by WorkOS user ID only, never by email: WorkOS decides which
+ * sign-ins are the same person (PLAN 1.3). Returns the account ID.
  */
 export async function findOrCreateAccount(user: User): Promise<string> {
   const now = new Date().toISOString();

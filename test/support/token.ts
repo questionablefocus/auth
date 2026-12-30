@@ -1,13 +1,15 @@
 import type { User } from "@workos-inc/node";
-import { env, exports } from "cloudflare:workers";
+import { exports } from "cloudflare:workers";
 import { createLocalJWKSet, type JWTPayload, jwtVerify } from "jose";
+
+import { appSignInEnv } from "~/lib/app-sign-in-env.server";
 
 import { appCallback, type AppSignInLink, appSignInLink, FAKE_APP, press } from "./app-sign-in";
 import { TEST_ORIGIN, TestBrowser } from "./browser";
 import { signIn } from "./sign-in";
 
 /** The fake app's client secret, as vitest.config.ts gives it to the Worker. */
-export const FAKE_APP_SECRET = env.FAKE_APP_CLIENT_SECRET;
+export const FAKE_APP_SECRET = appSignInEnv.FAKE_APP_CLIENT_SECRET ?? "";
 
 /**
  * Signs `user` in, in a new browser, and continues to the fake app, as far as the app's callback. Returns the code it was sent, the link
@@ -61,7 +63,7 @@ export async function postToToken(
  * The ID token's claims, once `jose` (an independent, standard implementation) has checked it as an app would:
  * signature against the published keys, ES256, issuer, audience, expiry. Throws if any check fails.
  */
-export async function verifiedIdToken(idToken: string, audience: string = FAKE_APP.id) {
+export async function verifiedIdToken(idToken: string) {
   const jwks = await (
     await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)
   ).json<Parameters<typeof createLocalJWKSet>[0]>();
@@ -70,7 +72,7 @@ export async function verifiedIdToken(idToken: string, audience: string = FAKE_A
     createLocalJWKSet(jwks),
     {
       issuer: TEST_ORIGIN,
-      audience,
+      audience: FAKE_APP.id,
       algorithms: ["ES256"],
     },
   );

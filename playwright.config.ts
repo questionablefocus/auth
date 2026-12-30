@@ -9,6 +9,7 @@ const WORKOS_EMULATOR_PORT = Number(process.env.PLAYWRIGHT_WORKOS_PORT ?? PORT +
 const WORKOS_EMULATOR_URL = `http://localhost:${WORKOS_EMULATOR_PORT}`;
 // The port after that: the fake app that signs in through the auth service (e2e/fake-app/server.ts).
 const FAKE_APP_PORT = Number(process.env.PLAYWRIGHT_FAKE_APP_PORT ?? PORT + 2);
+/** The fake app's client secret, as .dev.vars.example gives it to the auth service. */
 const FAKE_APP_CLIENT_SECRET = "fake-app-secret-for-tests-only";
 const isCI = Boolean(process.env.CI);
 // For the tests' own calls to the emulator (e2e/support/workos-emulator.ts). Playwright's workers load this file too.
@@ -18,12 +19,11 @@ process.env.FAKE_APP_URL = `http://localhost:${FAKE_APP_PORT}`;
 /**
  * The build copies a local .dev.vars into build/server, where `vite preview` reads it. Replacing that copy with the
  * emulator defaults, and this emulator's URL (the last value wins), points the app at the test emulator whatever a
- * developer's .dev.vars says. The fake app's client secret goes in too.
+ * developer's .dev.vars says.
  */
 const pointAppAtTheEmulator = [
   "cp .dev.vars.example build/server/.dev.vars",
   `echo 'WORKOS_API_URL=${WORKOS_EMULATOR_URL}' >> build/server/.dev.vars`,
-  `echo 'FAKE_APP_CLIENT_SECRET=${FAKE_APP_CLIENT_SECRET}' >> build/server/.dev.vars`,
 ].join(" && ");
 
 export default defineConfig({

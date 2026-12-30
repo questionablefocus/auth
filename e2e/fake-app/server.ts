@@ -5,7 +5,8 @@
  *
  * - Any page shows who's signed in, or a "Sign in" link that remembers the page.
  * - `/auth/sign-in` sends the person to /authorize with PKCE, `state` and `nonce`, keeping them and the page to return
- *   to in its own short-lived `__Host-` cookie.
+ *   to in its own short-lived `__Host-` cookie. (Unsigned here: it only holds the browser's own secrets, and `state` is
+ *   checked against the callback. A real app's shared client may also sign or encrypt it.)
  * - `/auth/callback` checks `state`, redeems the code at /token, verifies the ID token against the published keys
  *   (signature, issuer, audience, expiry, nonce), starts its own session, and returns to the page.
  */
@@ -14,7 +15,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
-const PORT = Number(process.env.FAKE_APP_PORT);
+const PORT = Number(requireSetting("FAKE_APP_PORT"));
 const AUTH_ORIGIN = requireSetting("AUTH_ORIGIN");
 const CLIENT_SECRET = requireSetting("FAKE_APP_CLIENT_SECRET");
 const CLIENT_ID = "fake-app";

@@ -14,6 +14,17 @@ export function base64Url(bytes: ArrayBuffer | Uint8Array): string {
     .replace(/=+$/, "");
 }
 
+/** The bytes base64url text stands for, or null if it isn't base64url. */
+export function bytesFromBase64Url(text: string): Uint8Array<ArrayBuffer> | null {
+  if (!/^[A-Za-z0-9_-]*$/.test(text)) return null;
+  try {
+    const binary = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
 export function isWellFormedToken(value: string | undefined): value is string {
   return value !== undefined && TOKEN_PATTERN.test(value);
 }

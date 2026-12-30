@@ -8,6 +8,7 @@ export default [
   route("check-email", "routes/check-email.tsx"),
   route("authorize", "routes/authorize.tsx"),
   route("token", "routes/token.ts"),
+  route("userinfo", "routes/userinfo.ts"),
   route(".well-known/jwks.json", "routes/well-known.jwks.ts"),
   route(".well-known/openid-configuration", "routes/well-known.openid-configuration.ts"),
   route("api/health", "routes/api.health.ts"),

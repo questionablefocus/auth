@@ -1,5 +1,7 @@
-import { env, exports } from "cloudflare:workers";
+import { exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { appSignInEnv } from "~/lib/app-sign-in-env.server";
 
 import { FAKE_APP } from "./support/app-sign-in";
 import { TEST_ORIGIN, TestBrowser, hiddenFieldValue } from "./support/browser";
@@ -7,8 +9,9 @@ import { codeForFakeApp, FAKE_APP_SECRET, postToToken, tokenRequestFields, verif
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 /** The Worker reads `env` on every request, so changing it here changes what the Worker sees. */
-const workerEnv: { APP_ENVIRONMENT: string; FAKE_APP_CLIENT_SECRET: string; ID_TOKEN_SIGNING_KEYS: string } = env;
-const SETTINGS = { ...workerEnv };
+const workerEnv = appSignInEnv;
+const { APP_ENVIRONMENT, FAKE_APP_CLIENT_SECRET, ID_TOKEN_SIGNING_KEYS } = workerEnv;
+const SETTINGS = { APP_ENVIRONMENT, FAKE_APP_CLIENT_SECRET, ID_TOKEN_SIGNING_KEYS };
 
 afterEach(() => {
   vi.useRealTimers();
@@ -16,6 +19,7 @@ afterEach(() => {
 });
 
 interface TokenResponse {
+  access_token: string;
   id_token: string;
   token_type: string;
   expires_in: number;
@@ -36,7 +40,7 @@ describe("exchanging a code at /token", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     const body = await response.json<TokenResponse>();
-    expect(body).toMatchObject({ token_type: "Bearer", expires_in: 300 });
+    expect(body).toMatchObject({ token_type: "Bearer", expires_in: 300, access_token: expect.any(String) });
     const { claims, header } = await verifiedIdToken(body.id_token);
     expect(header).toMatchObject({ alg: "ES256", kid: "test-2026-12-a" });
     expect(claims).toMatchObject({
@@ -145,6 +149,14 @@ describe("client authentication at /token", () => {
     await expectRefused(refused, 400, "invalid_request");
   });
 
+  it("refuses HTTP Basic for one client with another named in the form", async () => {
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+
+    const refused = await postToToken(tokenRequestFields(code, link, { client_id: "fake-invite-only-app" }));
+
+    await expectRefused(refused, 400, "invalid_request");
+  });
+
   it("knows no fake app in production", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
     Object.assign(workerEnv, { APP_ENVIRONMENT: "production" });
@@ -175,6 +187,22 @@ describe("requests /token refuses", () => {
     await expectRefused(await postToToken(tokenRequestFields(code, link, fields)), 400, error);
   });
 
+  it("refuses a parameter sent twice", async () => {
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+    const body = `${new URLSearchParams(tokenRequestFields(code, link))}&redirect_uri=${encodeURIComponent("http://localhost:1/auth/callback")}`;
+
+    const refused = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Authorization: `Basic ${btoa(`${FAKE_APP.id}:${FAKE_APP_SECRET}`)}`,
+      },
+      body,
+    });
+
+    await expectRefused(refused, 400, "invalid_request");
+  });
+
   it("refuses a body that isn't a form, and GET", async () => {
     const json = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
       method: "POST",
@@ -195,6 +223,53 @@ describe("requests /token refuses", () => {
 
     expect(refused.status).toBe(429);
     expect((await sendFrom(new TestBrowser().ipAddress)()).status).toBe(400);
+  });
+});
+
+describe("/userinfo", () => {
+  it("tells the bearer of an access token who it was issued for, by GET or POST", async () => {
+    const ada = await seedWorkOSUser({ email: "ada@example.com", firstName: "Ada", emailVerified: true });
+    const accessToken = await accessTokenFor(ada);
+
+    const responses = [await userInfo(accessToken), await userInfo(accessToken, "POST")];
+
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    for (const profile of await Promise.all(responses.map(async (response) => response.json()))) {
+      expect(profile).toEqual({
+        sub: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/),
+        email: ada.email,
+        email_verified: true,
+        name: "Ada",
+      });
+    }
+  });
+
+  it("asks for a token when there's none, and refuses one that isn't an access token of ours", async () => {
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+    const { id_token } = await (await postToToken(tokenRequestFields(code, link))).json<TokenResponse>();
+
+    const missing = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`);
+    const refused = [await userInfo("not-a-token"), await userInfo(id_token)];
+
+    expect(missing.status).toBe(401);
+    expect(missing.headers.get("WWW-Authenticate")).toBe('Bearer realm="auth"');
+    for (const response of refused) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get("WWW-Authenticate")).toContain('error="invalid_token"');
+    }
+  });
+
+  it("refuses an access token after 5 minutes, or once the person has signed out", async () => {
+    const expiring = await accessTokenFor(await seedWorkOSUser({ email: "ada@example.com" }));
+    const { code, link, browser } = await codeForFakeApp(await seedWorkOSUser({ email: "grace@example.com" }));
+    const { access_token: signedOut } = await (await postToToken(tokenRequestFields(code, link))).json<TokenResponse>();
+    await browser.post("/sign-out", { csrf: await hiddenFieldValue(await browser.get("/"), "csrf") });
+
+    const afterSignOut = await userInfo(signedOut);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5 * 60 * 1000 + 1000 });
+    const afterExpiry = await userInfo(expiring);
+
+    expect([afterSignOut.status, afterExpiry.status]).toEqual([401, 401]);
   });
 });
 
@@ -222,6 +297,14 @@ describe("signing keys", () => {
     expect((await postToToken(tokenRequestFields(code, link))).status).toBe(200);
   });
 
+  it("refuse the repo's example keys outside development, so they can never sign a production token", async () => {
+    Object.assign(workerEnv, { APP_ENVIRONMENT: "production" });
+
+    const jwks = await (await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)).json();
+
+    expect(jwks).toEqual({ keys: [] });
+  });
+
   it("fail closed when the secret can't be used", async () => {
     Object.assign(workerEnv, { ID_TOKEN_SIGNING_KEYS: '{"keys":[{"kty":"EC","kid":"half-a-key"}]}' });
 
@@ -240,6 +323,7 @@ describe("OpenID discovery", () => {
       issuer: TEST_ORIGIN,
       authorization_endpoint: `${TEST_ORIGIN}/authorize`,
       token_endpoint: `${TEST_ORIGIN}/token`,
+      userinfo_endpoint: `${TEST_ORIGIN}/userinfo`,
       jwks_uri: `${TEST_ORIGIN}/.well-known/jwks.json`,
       response_types_supported: ["code"],
       id_token_signing_alg_values_supported: ["ES256"],
@@ -253,6 +337,18 @@ describe("OpenID discovery", () => {
 function sendFrom(sender: string) {
   return async () =>
     exports.default.fetch(`${TEST_ORIGIN}/token`, { method: "POST", headers: { "CF-Connecting-IP": sender } });
+}
+
+async function accessTokenFor(user: Parameters<typeof codeForFakeApp>[0]): Promise<string> {
+  const { code, link } = await codeForFakeApp(user);
+  return (await (await postToToken(tokenRequestFields(code, link))).json<TokenResponse>()).access_token;
+}
+
+async function userInfo(accessToken: string, method: "GET" | "POST" = "GET"): Promise<Response> {
+  return exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+    method,
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
 }
 
 async function expectRefused(response: Response, status: number, error: string) {
