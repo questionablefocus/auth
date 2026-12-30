@@ -2,6 +2,8 @@ import { env } from "cloudflare:workers";
 
 import { appEnvironmentFrom, findApp, isRegisteredUrl, type RegisteredApp } from "~/apps";
 
+import { MOST_OPAQUE_VALUE_LENGTH, singleValuedParameters, urlWithParameters } from "./request-parameters.server";
+
 /** The parameters an app may send to /authorize, in the order they're written back out. */
 const AUTHORIZE_PARAMETERS = [
   "client_id",
@@ -17,8 +19,6 @@ type AuthorizeParameter = (typeof AUTHORIZE_PARAMETERS)[number];
 
 /** A base64url SHA-256 digest, as `S256` makes the PKCE challenge. */
 const CODE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-/** Generous for a random `state` or `nonce`, while keeping them out of headers' way. */
-const MOST_OPAQUE_VALUE_LENGTH = 512;
 /** The scopes an app may ask for. They don't change what the tokens carry. */
 export const SUPPORTED_SCOPES: ReadonlySet<string> = new Set(["openid", "email", "profile"]);
 
@@ -50,7 +50,7 @@ type OAuthError = "invalid_request" | "unsupported_response_type" | "invalid_sco
 
 export function checkAuthorizeRequest(search: URLSearchParams): AuthorizeRequestCheck {
   const environment = appEnvironmentFrom(env.APP_ENVIRONMENT);
-  const parameters = singleValuedParameters(search);
+  const parameters = singleValuedParameters(search, AUTHORIZE_PARAMETERS);
   const app = parameters?.client_id ? findApp(parameters.client_id, environment) : undefined;
   const redirectUri = parameters?.redirect_uri;
   if (!parameters || !app || !redirectUri || !isRegisteredUrl(app.callbacks, redirectUri, environment)) {
@@ -101,26 +101,8 @@ export function urlAfterSignIn(appSignInQuery: string | null): string {
   return appSignInQuery ? authorizeUrl(appSignInQuery) : "/";
 }
 
-/** The app's callback with an authorization code (or an `error`), and its `state`. */
-export function callbackRedirect(redirectUri: string, parameters: Record<string, string>): string {
-  const url = new URL(redirectUri);
-  for (const [name, value] of Object.entries(parameters)) url.searchParams.set(name, value);
-  return url.href;
-}
-
 function oauthErrorRedirect(redirectUri: string, error: OAuthError, description: string, state: string | null) {
-  return callbackRedirect(redirectUri, { error, error_description: description, ...(state ? { state } : {}) });
-}
-
-/** The /authorize parameters present, or null if any is repeated (OAuth forbids it). Others are ignored. */
-function singleValuedParameters(search: URLSearchParams): Partial<Record<AuthorizeParameter, string>> | null {
-  const parameters: Partial<Record<AuthorizeParameter, string>> = {};
-  for (const name of AUTHORIZE_PARAMETERS) {
-    const values = search.getAll(name);
-    if (values.length > 1) return null;
-    if (values[0] !== undefined) parameters[name] = values[0];
-  }
-  return parameters;
+  return urlWithParameters(redirectUri, { error, error_description: description, ...(state ? { state } : {}) });
 }
 
 export function isSupportedScope(scope: string): boolean {

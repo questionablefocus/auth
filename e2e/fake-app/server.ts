@@ -19,13 +19,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-import { createRemoteJWKSet, type JWTPayload, jwtVerify } from "jose";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 
 const PORT = Number(requireSetting("FAKE_APP_PORT"));
 const AUTH_ORIGIN = requireSetting("AUTH_ORIGIN");
 const CLIENT_SECRET = requireSetting("FAKE_APP_CLIENT_SECRET");
 /** Apps must check back with the auth service at least every 15 minutes (PLAN 1.6). */
-const REFRESH_INTERVAL_MS = Math.min(Number(process.env.FAKE_APP_REFRESH_SECONDS ?? 15 * 60), 15 * 60) * 1000;
+const REFRESH_INTERVAL_MS = refreshIntervalSeconds() * 1000;
 const CLIENT_ID = "fake-app";
 const HOME = `http://localhost:${PORT}/`;
 const CALLBACK = `http://localhost:${PORT}/auth/callback`;
@@ -33,11 +33,15 @@ const SIGN_IN_COOKIE = "__Host-fake_app_sign_in";
 const SESSION_COOKIE = "__Host-fake_app_session";
 
 const publishedKeys = createRemoteJWKSet(new URL("/.well-known/jwks.json", AUTH_ORIGIN));
-interface Session {
+interface Person {
   sub: string;
   email: string;
   name: string;
+}
+
+interface Session extends Person {
   refreshToken: string;
+  /** When the auth service last confirmed the person is still signed in. */
   checkedAt: number;
 }
 
@@ -87,18 +91,31 @@ async function showPage(request: IncomingMessage, url: URL, response: ServerResp
 async function checkedSession(sessionId: string): Promise<Session | null> {
   const session = sessions.get(sessionId);
   if (!session || Date.now() - session.checkedAt < REFRESH_INTERVAL_MS) return session ?? null;
-  const refreshed = await postToAuth("/token", { grant_type: "refresh_token", refresh_token: session.refreshToken });
-  if (refreshed.status === 400 && ((await refreshed.json()) as { error?: string }).error === "invalid_grant") {
+  const refreshed = await refreshWithAuthService(session.refreshToken);
+  if (refreshed === "signed-out") {
     sessions.delete(sessionId);
     return null;
   }
-  if (!refreshed.ok) throw new Error(`/token answered ${refreshed.status} to a refresh`);
-  const tokens = (await refreshed.json()) as { id_token: string; refresh_token: string };
-  const { payload } = await verifiedIdToken(tokens.id_token);
-  if (payload.sub !== session.sub) throw new Error("The refreshed ID token is for someone else");
-  const checked = { ...session, ...profileFrom(payload), refreshToken: tokens.refresh_token, checkedAt: Date.now() };
+  if (refreshed.person.sub !== session.sub) throw new Error("The refreshed ID token is for someone else");
+  const checked = { ...refreshed.person, refreshToken: refreshed.refreshToken, checkedAt: Date.now() };
   sessions.set(sessionId, checked);
   return checked;
+}
+
+/**
+ * Refreshes at /token, keeping the new refresh token. `invalid_grant` means the person is signed out of this app; any
+ * other failure is thrown.
+ */
+async function refreshWithAuthService(
+  refreshToken: string,
+): Promise<{ person: Person; refreshToken: string } | "signed-out"> {
+  const response = await postToAuth("/token", { grant_type: "refresh_token", refresh_token: refreshToken });
+  if (response.status === 400 && ((await response.json()) as { error?: string }).error === "invalid_grant") {
+    return "signed-out";
+  }
+  if (!response.ok) throw new Error(`/token answered ${response.status} to a refresh`);
+  const tokens = (await response.json()) as { id_token: string; refresh_token: string };
+  return { person: (await verifiedIdToken(tokens.id_token)).person, refreshToken: tokens.refresh_token };
 }
 
 /** Signs out of this app only: revokes the refresh token with the auth service, then forgets the session. */
@@ -170,12 +187,12 @@ async function finishSignIn(request: IncomingMessage, url: URL, response: Server
     id_token: string;
     refresh_token: string;
   };
-  const { payload } = await verifiedIdToken(idToken);
-  if (payload.nonce !== signIn.nonce || typeof payload.sub !== "string") {
+  const { nonce, person } = await verifiedIdToken(idToken);
+  if (nonce !== signIn.nonce) {
     return send(response, 400, page("Sign-in failed", "<p>The ID token isn't for this sign-in</p>"));
   }
   const sessionId = randomToken();
-  sessions.set(sessionId, { sub: payload.sub, ...profileFrom(payload), refreshToken, checkedAt: Date.now() });
+  sessions.set(sessionId, { ...person, refreshToken, checkedAt: Date.now() });
   redirect(response, signIn.returnTo, [clearedCookie(SIGN_IN_COOKIE), cookie(SESSION_COOKIE, sessionId)]);
 }
 
@@ -191,14 +208,20 @@ async function postToAuth(path: "/token" | "/revoke", fields: Record<string, str
   });
 }
 
-/** Checks an ID token as PLAN 1.6 says: signature against the published keys, ES256, issuer, audience, expiry. */
-async function verifiedIdToken(idToken: string) {
-  return jwtVerify(idToken, publishedKeys, { issuer: AUTH_ORIGIN, audience: CLIENT_ID, algorithms: ["ES256"] });
-}
-
-function profileFrom(claims: JWTPayload): { email: string; name: string } {
-  const email = typeof claims.email === "string" ? claims.email : "";
-  return { email, name: typeof claims.name === "string" ? claims.name : email };
+/**
+ * Checks an ID token as PLAN 1.6 says (signature against the published keys, ES256, issuer, audience, expiry) and
+ * returns who it's for, and its `nonce` for the caller to check. Throws if any check fails or `sub` or `email` is
+ * missing.
+ */
+async function verifiedIdToken(idToken: string): Promise<{ person: Person; nonce: unknown }> {
+  const { payload } = await jwtVerify(idToken, publishedKeys, {
+    issuer: AUTH_ORIGIN,
+    audience: CLIENT_ID,
+    algorithms: ["ES256"],
+  });
+  const { sub, email, name, nonce } = payload;
+  if (typeof sub !== "string" || typeof email !== "string") throw new Error("The ID token has no sub or email");
+  return { person: { sub, email, name: typeof name === "string" ? name : email }, nonce };
 }
 
 function signInInProgress(request: IncomingMessage): SignInInProgress | null {
@@ -214,6 +237,13 @@ function signInInProgress(request: IncomingMessage): SignInInProgress | null {
 /** A path on this app only: never an absolute URL, `//` or `/\`, which browsers treat as another host (PLAN 1.6). */
 function safeReturnPath(returnTo: string | null): string {
   return returnTo?.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/\\") ? returnTo : "/";
+}
+
+/** `FAKE_APP_REFRESH_SECONDS` (short in the tests), never more than the 15 minutes apps must check back within. */
+function refreshIntervalSeconds(): number {
+  const setting = Number(process.env.FAKE_APP_REFRESH_SECONDS ?? 15 * 60);
+  if (!Number.isFinite(setting) || setting <= 0) throw new Error("FAKE_APP_REFRESH_SECONDS must be a positive number");
+  return Math.min(setting, 15 * 60);
 }
 
 function requireSetting(name: string): string {

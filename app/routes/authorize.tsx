@@ -1,6 +1,7 @@
 import { data, redirect } from "react-router";
 
 import { AccountSummary } from "~/components/account-summary";
+import { CARD, InvalidLinkPage, PRIMARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { continueToApp, mayContinueSilently, mayUseApp } from "~/lib/app-sign-ins.server";
 import { type AuthorizeRequest, checkAuthorizeRequest, signInUrl } from "~/lib/authorize-request.server";
@@ -88,14 +89,17 @@ async function sessionAdmittedTo(appSignIn: AuthorizeRequest, request: Request) 
 
 export default function Authorize({ loaderData, actionData }: Route.ComponentProps) {
   const page = actionData ?? loaderData;
-  if (page.view === "invalid-link") return <InvalidLinkPage />;
+  if (page.view === "invalid-link") {
+    return (
+      <InvalidLinkPage heading="This sign-in link isn't right">
+        It didn't come from an app that signs in with Questionable Focus, or it has been changed. Go back to the app and
+        sign in from there.
+      </InvalidLinkPage>
+    );
+  }
   if (page.view === "no-access") return <NoAccessPage {...page} />;
   return <ContinuePage {...page} />;
 }
-
-const CARD = "rounded-2xl border border-stone-200 bg-white p-6 shadow-sm";
-const PRIMARY_BUTTON =
-  "h-12 rounded-lg bg-stone-900 px-5 font-medium text-white hover:bg-stone-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900";
 
 function ContinuePage({
   appName,
@@ -146,20 +150,6 @@ function NoAccessPage({
         Back to {appName}
       </a>
       <NotYouForm csrfToken={csrfToken} />
-    </section>
-  );
-}
-
-function InvalidLinkPage() {
-  return (
-    <section aria-labelledby="invalid-link" className={CARD}>
-      <h1 id="invalid-link" className="text-2xl font-semibold">
-        This sign-in link isn't right
-      </h1>
-      <p className="mt-2 text-stone-700">
-        It didn't come from an app that signs in with Questionable Focus, or it has been changed. Go back to the app and
-        sign in from there.
-      </p>
     </section>
   );
 }

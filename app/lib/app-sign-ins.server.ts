@@ -2,7 +2,8 @@ import { env } from "cloudflare:workers";
 
 import type { RegisteredApp } from "~/apps";
 
-import { type AuthorizeRequest, callbackRedirect } from "./authorize-request.server";
+import type { AuthorizeRequest } from "./authorize-request.server";
+import { urlWithParameters } from "./request-parameters.server";
 import type { SignedInSession } from "./sessions.server";
 import { newToken, sha256Hex } from "./tokens.server";
 import { newUlid } from "./ulid.server";
@@ -26,17 +27,30 @@ export async function mayUseApp(app: RegisteredApp, accountId: string): Promise<
  * anyone who has signed out of an app since they last continued (PLAN 1.2, "Signing out").
  */
 export async function mayContinueSilently(app: RegisteredApp, session: SignedInSession): Promise<boolean> {
-  if (session.confirmNextAppSignIn) return false;
-  const usage = await env.CORE_DB.prepare("SELECT 1 FROM app_usage WHERE account_id = ? AND app_id = ?")
-    .bind(session.accountId, app.id)
+  const usage = await env.CORE_DB.prepare(
+    `SELECT 1 FROM app_usage JOIN sessions ON sessions.account_id = app_usage.account_id
+     WHERE sessions.id = ? AND app_usage.app_id = ? AND sessions.confirm_next_app_sign_in = 0`,
+  )
+    .bind(session.sessionId, app.id)
     .first();
   return usage !== null;
 }
 
 /**
+ * Marks the auth session `appId`'s live app session `appSessionId` came from, as the app signs the person out, so the
+ * next app sign-in in that browser asks "Continue as …? / Not you?" (PLAN 1.2). Run before revoking the app session.
+ */
+export function confirmNextAppSignInAfterSigningOutOf(appSessionId: string, appId: string): D1PreparedStatement {
+  return env.CORE_DB.prepare(
+    `UPDATE sessions SET confirm_next_app_sign_in = 1
+     WHERE id = (SELECT session_id FROM app_sessions WHERE id = ? AND app_id = ? AND revoked_at IS NULL)`,
+  ).bind(appSessionId, appId);
+}
+
+/**
  * Signs the session's account in to the app: records that it uses the app, issues a one-time code (stored hashed, for
- * 60 seconds) and clears any "Not you?" mark on the session, in one write that also clears out long-expired codes. Returns the app's callback with the code and
- * the app's `state`.
+ * 60 seconds) and clears any "Not you?" mark on the session, in one write that also clears out long-expired codes.
+ * Returns the app's callback with the code and the app's `state`.
  */
 export async function continueToApp(session: SignedInSession, request: AuthorizeRequest): Promise<string> {
   const code = newToken();
@@ -67,5 +81,5 @@ export async function continueToApp(session: SignedInSession, request: Authorize
       expiresAt.toISOString(),
     ),
   ]);
-  return callbackRedirect(request.redirectUri, { code, state: request.state });
+  return urlWithParameters(request.redirectUri, { code, state: request.state });
 }

@@ -1,4 +1,4 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
 import { appCallback, appSignInLink, press } from "./support/app-sign-in";
@@ -59,6 +59,11 @@ describe("signing out of all apps", () => {
 
     expect(requireRedirect(signOut)).toBe("/");
     expect(await pageText(await browser.get("/"))).toContain("Sign in");
+    // Revoked with the auth session, not only refused at the app's next refresh.
+    const appSession = await env.CORE_DB.prepare("SELECT revoked_at AS revokedAt FROM app_sessions WHERE id = ?")
+      .bind(tokens.refresh_token.split(".")[0])
+      .first<{ revokedAt: string | null }>();
+    expect(appSession?.revokedAt).toEqual(expect.any(String));
     expect((await postRefresh(tokens.refresh_token)).status).toBe(400);
   });
 
@@ -108,6 +113,28 @@ describe("signing out of all apps", () => {
     expect(await pageText(page)).toContain("This sign-out link isn't right");
     expect(await pageText(await browser.get("/"))).toContain("Your account");
     expect((await postRefresh(tokens.refresh_token)).status).toBe(200);
+  });
+
+  it("without a return address, asks first and then stays here, even when it names the app", async () => {
+    const { browser } = await tokensForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+    const url = signOutUrl({ client_id: "fake-app" });
+
+    const confirm = await browser.get(url);
+    const text = await pageText(confirm.clone());
+    const signedOut = await browser.post(url, { csrf: await hiddenFieldValue(confirm, "csrf") });
+
+    expect(text).toContain("Stay signed in");
+    expect(text).not.toContain("go back to Fake App");
+    expect(requireRedirect(signedOut)).toBe("/");
+  });
+
+  it.each([
+    ["an empty state", ""],
+    ["a state over 512 characters", "s".repeat(513)],
+  ])("refuses %s", async (_, state) => {
+    const url = signOutUrl({ client_id: "fake-app", post_logout_redirect_uri: FAKE_APP_HOME, state });
+
+    expect((await new TestBrowser().get(url)).status).toBe(400);
   });
 
   it("refuses a parameter sent twice", async () => {

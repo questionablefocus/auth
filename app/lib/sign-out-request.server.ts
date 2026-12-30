@@ -2,30 +2,34 @@ import { env } from "cloudflare:workers";
 
 import { appEnvironmentFrom, findApp, isRegisteredUrl } from "~/apps";
 
-import { callbackRedirect } from "./authorize-request.server";
+import { MOST_OPAQUE_VALUE_LENGTH, singleValuedParameters, urlWithParameters } from "./request-parameters.server";
 
-/** Generous for a random `state`, as at /authorize. */
-const MOST_STATE_LENGTH = 512;
 const SIGN_OUT_PARAMETERS = ["client_id", "post_logout_redirect_uri", "state", "id_token_hint"] as const;
 
 /**
- * Where a /sign-out request (OIDC RP-initiated logout) returns the person once they've signed out of all apps: the app's
- * `post_logout_redirect_uri`, with its `state`, if it's registered for that app (`client_id`) in this environment;
- * otherwise the account page. A link naming a URL that isn't registered, an unknown app, or any parameter twice is
- * `invalid`, and never redirected anywhere. `id_token_hint` is accepted and not needed: the person confirms on our page.
+ * A /sign-out request (OIDC RP-initiated logout) that checked out, and the app page to go back to once the person has
+ * signed out of all apps (`backToApp`): its `post_logout_redirect_uri` with its `state`. Without one, the person stays
+ * here, on the account page.
  */
-export function checkSignOutRequest(
-  search: URLSearchParams,
-): { outcome: "valid"; returnTo: string; appName: string | null } | { outcome: "invalid" } {
-  if (SIGN_OUT_PARAMETERS.some((name) => search.getAll(name).length > 1)) return { outcome: "invalid" };
-  const clientId = search.get("client_id");
-  const redirectUri = search.get("post_logout_redirect_uri");
-  const state = search.get("state");
+export type SignOutRequestCheck =
+  | { outcome: "valid"; backToApp: { appName: string; url: string } | null }
+  | { outcome: "invalid" };
+
+/**
+ * Checks a /sign-out request. A link repeating a parameter, naming an unknown app, or a return address that isn't
+ * registered for that app (`client_id`) in this environment is `invalid`, and never redirected anywhere.
+ * `id_token_hint` is accepted and not needed: the person confirms on our page.
+ */
+export function checkSignOutRequest(search: URLSearchParams): SignOutRequestCheck {
+  const parameters = singleValuedParameters(search, SIGN_OUT_PARAMETERS);
+  if (!parameters) return { outcome: "invalid" };
+  const { client_id: clientId, post_logout_redirect_uri: redirectUri, state } = parameters;
+  if (state !== undefined && (!state || state.length > MOST_OPAQUE_VALUE_LENGTH)) return { outcome: "invalid" };
   const environment = appEnvironmentFrom(env.APP_ENVIRONMENT);
-  const app = clientId === null ? undefined : findApp(clientId, environment);
-  if (clientId !== null && !app) return { outcome: "invalid" };
-  if (redirectUri === null) return { outcome: "valid", returnTo: "/", appName: app?.name ?? null };
+  const app = clientId === undefined ? undefined : findApp(clientId, environment);
+  if (clientId !== undefined && !app) return { outcome: "invalid" };
+  if (redirectUri === undefined) return { outcome: "valid", backToApp: null };
   if (!app || !isRegisteredUrl(app.postLogoutRedirects, redirectUri, environment)) return { outcome: "invalid" };
-  if (state !== null && (!state || state.length > MOST_STATE_LENGTH)) return { outcome: "invalid" };
-  return { outcome: "valid", returnTo: callbackRedirect(redirectUri, state ? { state } : {}), appName: app.name };
+  const url = urlWithParameters(redirectUri, state ? { state } : {});
+  return { outcome: "valid", backToApp: { appName: app.name, url } };
 }

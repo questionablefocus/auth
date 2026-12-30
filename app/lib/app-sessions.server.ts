@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 
 import type { RegisteredApp } from "~/apps";
 
-import { mayUseApp } from "./app-sign-ins.server";
+import { confirmNextAppSignInAfterSigningOutOf, mayUseApp } from "./app-sign-ins.server";
 import { liveSession, type SignedInSession } from "./sessions.server";
 import { isWellFormedToken, newToken, sealWithToken, sha256Hex, unsealWithToken } from "./tokens.server";
 import { isUlid, newUlid } from "./ulid.server";
@@ -76,10 +76,7 @@ export async function signOutOfAppWith(refreshToken: string, appId: string): Pro
   const appSessionId = appSessionIdOf(refreshToken);
   if (!appSessionId) return;
   await env.CORE_DB.batch([
-    env.CORE_DB.prepare(
-      `UPDATE sessions SET confirm_next_app_sign_in = 1
-       WHERE id = (SELECT session_id FROM app_sessions WHERE id = ? AND app_id = ?)`,
-    ).bind(appSessionId, appId),
+    confirmNextAppSignInAfterSigningOutOf(appSessionId, appId),
     revokeAppSessionStatement(appSessionId, appId),
   ]);
 }
