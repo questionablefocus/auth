@@ -1,5 +1,6 @@
 # What the local WorkOS emulator holds when it starts, for `pnpm dev:workos` and the Playwright tests. Made-up people on
-# a reserved domain. Its sign-in page lists them, and typing any other address signs up a new user.
+# a reserved domain. Its sign-in page lists them. It only signs in users it holds: any other address comes back with
+# error=user_not_found.
 users:
   - email: ada@example.com
     first_name: Ada

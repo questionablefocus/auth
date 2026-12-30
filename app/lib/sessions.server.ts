@@ -14,20 +14,30 @@ export interface SignedInAccount {
 }
 
 /**
- * Starts a new session for the account and returns its cookie. Always a new token, never an existing one, so a
- * session ID planted in a browser before sign-in is worthless after it (no session fixation).
+ * Starts a new session for the account, in one write with revoking the session this browser had before (if any).
+ * Always a new token, never an existing one, so a session ID planted in a browser before sign-in is worthless after
+ * it (no session fixation). Returns the new session's cookie and the WorkOS session the retired one started with.
  */
-export async function startSession(accountId: string, workosSessionId: string | null): Promise<string> {
+export async function replaceSession(
+  request: Request,
+  accountId: string,
+  workosSessionId: string | null,
+): Promise<{ sessionCookie: string; retiredWorkOSSessionId: string | null }> {
   const token = newToken();
   const now = new Date();
   const expiresAt = new Date(now.getTime() + SESSION_LIFETIME_SECONDS * 1000);
-  await env.CORE_DB.prepare(
+  const startNewSession = env.CORE_DB.prepare(
     `INSERT INTO sessions (id, token_hash, account_id, workos_session_id, created_at, expires_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(newUlid(), await sha256Hex(token), accountId, workosSessionId, now.toISOString(), expiresAt.toISOString())
-    .run();
-  return hostCookie(SESSION_COOKIE, token, SESSION_LIFETIME_SECONDS);
+  ).bind(newUlid(), await sha256Hex(token), accountId, workosSessionId, now.toISOString(), expiresAt.toISOString());
+  const retireOldSession = await revokeSessionStatement(request);
+  const results = await env.CORE_DB.batch<RevokedSession>(
+    retireOldSession ? [retireOldSession, startNewSession] : [startNewSession],
+  );
+  return {
+    sessionCookie: hostCookie(SESSION_COOKIE, token, SESSION_LIFETIME_SECONDS),
+    retiredWorkOSSessionId: retireOldSession ? workosSessionIdOf(results[0]) : null,
+  };
 }
 
 /** The account signed in with this request's session cookie, if its session is live (not revoked or expired). */
@@ -46,16 +56,27 @@ export async function signedInAccount(request: Request): Promise<SignedInAccount
 export const clearedSessionCookie = clearedHostCookie(SESSION_COOKIE);
 
 /**
- * Revokes the live session in this request's cookie, if there is one, and returns the WorkOS session it started with
- * (null when there was none to revoke). The caller clears the cookie.
+ * Revokes the live session in this request's cookie, if there is one, and returns the WorkOS session it started with.
+ * The caller clears the cookie.
  */
-export async function revokeSessionInCookie(request: Request): Promise<{ workosSessionId: string | null } | null> {
+export async function revokeSessionInCookie(request: Request): Promise<string | null> {
+  const revoke = await revokeSessionStatement(request);
+  return revoke ? workosSessionIdOf(await revoke.run<RevokedSession>()) : null;
+}
+
+interface RevokedSession {
+  workosSessionId: string | null;
+}
+
+async function revokeSessionStatement(request: Request): Promise<D1PreparedStatement | null> {
   const token = readCookie(request, SESSION_COOKIE);
   if (!isWellFormedToken(token)) return null;
   return env.CORE_DB.prepare(
     `UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL
      RETURNING workos_session_id AS workosSessionId`,
-  )
-    .bind(new Date().toISOString(), await sha256Hex(token))
-    .first<{ workosSessionId: string | null }>();
+  ).bind(new Date().toISOString(), await sha256Hex(token));
+}
+
+function workosSessionIdOf(revoked: D1Result<RevokedSession> | undefined): string | null {
+  return revoked?.results[0]?.workosSessionId ?? null;
 }

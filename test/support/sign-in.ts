@@ -1,11 +1,13 @@
 import type { User } from "@workos-inc/node";
 
+import type { SignInProvider } from "~/lib/sign-in-providers";
+
 import { hiddenFieldValue, TEST_ORIGIN, type TestBrowser } from "./browser";
 
 export const WORKOS_CALLBACK = `${TEST_ORIGIN}/callback/workos`;
 
 /** Opens the sign-in page and presses "Continue with …". Returns the service's response (normally a redirect to WorkOS). */
-export async function pressContinueWith(browser: TestBrowser, provider: "google" | "microsoft"): Promise<Response> {
+export async function pressContinueWith(browser: TestBrowser, provider: SignInProvider): Promise<Response> {
   const signInPage = await browser.get("/sign-in");
   const csrf = await hiddenFieldValue(signInPage, "csrf");
   return browser.post("/sign-in", { csrf, provider });
@@ -25,7 +27,7 @@ export async function signInAtWorkOS(redirectToWorkOS: Response, user: User): Pr
 }
 
 /** The whole sign-in, from the sign-in page back to the service's callback. Returns the callback's response. */
-export async function signIn(browser: TestBrowser, user: User, provider: "google" | "microsoft" = "google") {
+export async function signIn(browser: TestBrowser, user: User, provider: SignInProvider = "google") {
   const callbackUrl = await signInAtWorkOS(await pressContinueWith(browser, provider), user);
   return browser.get(callbackUrl);
 }

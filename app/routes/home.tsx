@@ -15,13 +15,13 @@ export function meta(): Route.MetaDescriptors {
 
 export async function loader({ request }: Route.LoaderArgs) {
   const account = await signedInAccount(request);
-  if (!account) return { account: null, csrfToken: null };
+  if (!account) return { signedIn: null };
   const { csrfToken, headers } = csrfTokenForForms(request);
-  return data({ account, csrfToken }, { headers });
+  return data({ signedIn: { account, csrfToken } }, { headers });
 }
 
-export default function Home({ loaderData: { account, csrfToken } }: Route.ComponentProps) {
-  return account && csrfToken ? <AccountPage account={account} csrfToken={csrfToken} /> : <SignedOutPage />;
+export default function Home({ loaderData: { signedIn } }: Route.ComponentProps) {
+  return signedIn ? <AccountPage {...signedIn} /> : <SignedOutPage />;
 }
 
 function AccountPage({ account, csrfToken }: { account: SignedInAccount; csrfToken: string }) {

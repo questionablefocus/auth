@@ -64,15 +64,17 @@ describe("signing in with Google or Microsoft", () => {
     expect(await pageText(await browser.get("/"))).toContain("Your account");
   });
 
-  it("refuses a callback whose state isn't the one this browser's sign-in started with", async () => {
+  it("refuses a callback whose state isn't the one this browser's sign-in started with, and keeps that sign-in", async () => {
     const ada = await seedWorkOSUser({ email: "ada@example.com" });
     const browser = new TestBrowser();
-    const callbackUrl = new URL(await signInAtWorkOS(await pressContinueWith(browser, "google"), ada));
-    callbackUrl.searchParams.set("state", "someone-elses-state");
+    const callbackUrl = await signInAtWorkOS(await pressContinueWith(browser, "google"), ada);
+    const forgedCallbackUrl = new URL(callbackUrl);
+    forgedCallbackUrl.searchParams.set("state", "someone-elses-state");
 
-    const callback = await browser.get(callbackUrl.href);
+    const forgedCallback = await browser.get(forgedCallbackUrl.href);
 
-    await expectRefusedAsExpired(callback, browser);
+    await expectRefusedAsExpired(forgedCallback, browser);
+    expect(requireRedirect(await browser.get(callbackUrl))).toBe("/");
   });
 
   it("refuses a callback in a browser that didn't start the sign-in", async () => {

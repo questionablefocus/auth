@@ -102,7 +102,8 @@ Leave out `WORKOS_API_URL`, or leave it empty. Staging accepts the redirect `htt
 ### Testing
 
 - **Worker tests** share one WorkOS emulator for the run (`test/global-setup.ts`), bound to the Worker as `WORKOS_API_URL`. It's never emptied, and test files run in parallel, so each test seeds its own users with `seedWorkOSUser` (`test/support/workos-emulator.ts`), which makes every email unique, and names who signs in with `loginHint`. Tests never assert on what else the emulator holds, such as how many users. It redirects only to `localhost` and `auth.test`, the host the tests use.
-- **Production without WorkOS, and WorkOS outages**, are their own Vitest projects (`vitest.config.ts`), because bindings are fixed for a run: `test/workos-not-configured/` runs with no API key, and `test/workos-unavailable/` with every WorkOS request answered by a 503.
+- **Production without WorkOS, and WorkOS failures** (`test/sign-in-without-workos.test.ts`) change the Worker's `env` for that file, as hiking's tests do: no API key, a key the emulator refuses, and an address nothing listens on. Miniflare logs that last one as "Network connection lost"; the Worker handles it.
+- Each test file gets its own local D1, migrated before it runs (`test/support/apply-migrations.ts`).
 - **Playwright** starts the emulator with `--interactive`, so the provider step is a sign-in page that tests fill in, and points the app at it rather than at a developer's `.dev.vars` (unless Playwright reuses a server already running on its port). The emulator's page only signs in users it holds, so a sign-up test first adds the person to the emulator (`e2e/support/workos-emulator.ts`), as Google would know them.
 
 ### Deploys

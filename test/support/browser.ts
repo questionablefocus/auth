@@ -1,5 +1,7 @@
 import { exports } from "cloudflare:workers";
 
+import { attributesOf, textOf } from "./html";
+
 /** The origin Worker tests send requests to. The WorkOS emulator may redirect back to it (test/global-setup.ts). */
 export const TEST_ORIGIN = "https://auth.test";
 
@@ -55,39 +57,12 @@ export class TestBrowser {
 
 /** The value of the hidden form field `name` on a page. */
 export async function hiddenFieldValue(page: Response, name: string): Promise<string> {
-  let value: string | null = null;
-  await new HTMLRewriter()
-    .on(`input[type="hidden"][name="${name}"]`, {
-      element(input) {
-        value ??= input.getAttribute("value");
-      },
-    })
-    .transform(page)
-    .text();
-  if (value === null) throw new Error(`The page has no hidden "${name}" field`);
+  const [value] = await attributesOf(await page.text(), `input[type="hidden"][name="${name}"]`, "value");
+  if (typeof value !== "string") throw new Error(`The page has no hidden "${name}" field`);
   return value;
 }
 
 /** A page's text, as a reader sees it. */
 export async function pageText(page: Response): Promise<string> {
-  let text = "";
-  await new HTMLRewriter()
-    .on("main", {
-      text(chunk) {
-        text += chunk.text;
-      },
-    })
-    .on("main *", {
-      element() {
-        text += " ";
-      },
-    })
-    .transform(page)
-    .text();
-  return text
-    .replaceAll("&#x27;", "'")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&amp;", "&")
-    .replaceAll(/\s+/g, " ")
-    .trim();
+  return textOf(await page.text(), "main");
 }

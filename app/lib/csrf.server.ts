@@ -1,8 +1,7 @@
 import { data } from "react-router";
 
-import { CSRF_FIELD } from "~/components/csrf-field";
-
 import { CSRF_COOKIE, hostCookie, readCookie } from "./cookies.server";
+import { CSRF_FIELD } from "./csrf";
 import { isWellFormedToken, newToken, tokensMatch } from "./tokens.server";
 
 /**
@@ -30,6 +29,6 @@ export async function requireCsrfToken(request: Request, form: FormData): Promis
     typeof formToken !== "string" ||
     !(await tokensMatch(cookieToken, formToken))
   ) {
-    throw data("This form has expired.", { status: 403 });
+    throw data("This form has expired. Go back, reload the page and try again.", { status: 403 });
   }
 }

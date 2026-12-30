@@ -35,22 +35,22 @@ export async function beginPendingSignIn({ state, codeVerifier }: { state: strin
 }
 
 /**
- * Takes this browser's sign-in in progress, deleting it so it can be used only once, and returns its PKCE verifier
- * if it is unexpired and was started with this `state`. Anything else (no cookie, no row, expired, another sign-in's
- * state) is null: the callback didn't come from a sign-in this browser started.
+ * Takes this browser's sign-in in progress, if it was started with this `state`, deleting it so it can be used only
+ * once, and returns its PKCE verifier if it hasn't expired. Anything else (no cookie, no such sign-in, another
+ * sign-in's state, expired) is null: the callback didn't come from a sign-in this browser started. A callback with the
+ * wrong state leaves the browser's real sign-in alone.
  */
 export async function takePendingSignIn(
   request: Request,
   state: string | null,
 ): Promise<{ codeVerifier: string } | null> {
   const token = readCookie(request, SIGN_IN_COOKIE);
-  if (!isWellFormedToken(token)) return null;
+  if (!isWellFormedToken(token) || !state) return null;
   const pending = await env.CORE_DB.prepare(
-    "DELETE FROM pending_sign_ins WHERE token_hash = ? RETURNING state_hash, code_verifier, expires_at",
+    "DELETE FROM pending_sign_ins WHERE token_hash = ? AND state_hash = ? RETURNING code_verifier, expires_at",
   )
-    .bind(await sha256Hex(token))
-    .first<{ state_hash: string; code_verifier: string; expires_at: string }>();
-  if (!pending || !state || pending.expires_at <= new Date().toISOString()) return null;
-  if (pending.state_hash !== (await sha256Hex(state))) return null;
+    .bind(await sha256Hex(token), await sha256Hex(state))
+    .first<{ code_verifier: string; expires_at: string }>();
+  if (!pending || pending.expires_at <= new Date().toISOString()) return null;
   return { codeVerifier: pending.code_verifier };
 }

@@ -43,21 +43,16 @@ export default function App() {
   return <Outlet />;
 }
 
-function routeErrorCopy(status: number, fallback: string): { message: string; details: string } {
-  if (status === 404) return { message: "Page not found", details: "The page you asked for doesn't exist." };
-  if (status === 403) {
-    return { message: "This form has expired", details: "Go back, reload the page and try again." };
-  }
-  return { message: "Error", details: fallback };
-}
-
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   let message = "Something went wrong";
   let details = "An unexpected error occurred.";
   let stack: string | undefined;
 
   if (isRouteErrorResponse(error)) {
-    ({ message, details } = routeErrorCopy(error.status, error.statusText || details));
+    message = error.status === 404 ? "Page not found" : "Error";
+    if (error.status === 404) details = "The page you asked for doesn't exist.";
+    else if (typeof error.data === "string") details = error.data;
+    else details = error.statusText || details;
   } else if (import.meta.env.DEV && error instanceof Error) {
     details = error.message;
     stack = error.stack;
