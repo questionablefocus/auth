@@ -37,13 +37,14 @@ export async function mayContinueSilently(app: RegisteredApp, session: SignedInS
 }
 
 /**
- * Marks the auth session `appId`'s live app session `appSessionId` came from, as the app signs the person out, so the
- * next app sign-in in that browser asks "Continue as …? / Not you?" (PLAN 1.2). Run before revoking the app session.
+ * Marks the auth session `appId`'s app session `appSessionId` came from, as the app signs the person out, so the next
+ * app sign-in in that browser asks "Continue as …? / Not you?" (PLAN 1.2). Even if the app session was already revoked
+ * (say, by reuse detection while the app still showed the person signed in), since the person is still signing out.
  */
 export function confirmNextAppSignInAfterSigningOutOf(appSessionId: string, appId: string): D1PreparedStatement {
   return env.CORE_DB.prepare(
     `UPDATE sessions SET confirm_next_app_sign_in = 1
-     WHERE id = (SELECT session_id FROM app_sessions WHERE id = ? AND app_id = ? AND revoked_at IS NULL)`,
+     WHERE id = (SELECT session_id FROM app_sessions WHERE id = ? AND app_id = ?)`,
   ).bind(appSessionId, appId);
 }
 

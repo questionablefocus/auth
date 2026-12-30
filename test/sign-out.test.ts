@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { appCallback, appSignInLink, press } from "./support/app-sign-in";
 import { hiddenFieldValue, pageText, TEST_ORIGIN, TestBrowser } from "./support/browser";
+import { attributesOf } from "./support/html";
 import { requireRedirect } from "./support/sign-in";
 import { postRefresh, postToRevoke, tokensForFakeApp } from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
@@ -72,11 +73,15 @@ describe("signing out of all apps", () => {
     const url = signOutUrl({ client_id: "fake-app", post_logout_redirect_uri: FAKE_APP_HOME, state: "abc" });
 
     const confirm = await browser.get(url);
+    const links = await attributesOf(await confirm.clone().text(), "main a", "href");
     const signedOut = await browser.post(url, { csrf: await hiddenFieldValue(confirm.clone(), "csrf") });
 
     expect(confirm.status).toBe(200);
+    // "Stay signed in" goes back without the app's state, which would say signing out happened.
+    expect(links).toEqual([FAKE_APP_HOME]);
     expect(await pageText(confirm)).toContain("Sign out of all Questionable Focus apps?");
     expect(requireRedirect(signedOut)).toBe(`${FAKE_APP_HOME}?state=abc`);
+
     expect((await postRefresh(tokens.refresh_token)).status).toBe(400);
   });
 

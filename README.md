@@ -44,7 +44,7 @@ Code layout: `app/` is the React Router app (routes in `app/routes.ts`, server-o
 | `GET /callback/workos` | Where WorkOS sends the person back. Starts a session and redirects to `/`, or explains what went wrong |
 | `GET /check-email` | The code entry page, when a sign-in is waiting for an emailed code. Otherwise "This sign-in has expired" |
 | `POST /check-email` | Finishes the sign-in with the `code`: redirects to `/`, asks again if the code is wrong, or says to start again if it has expired |
-| `GET /sign-out` | "Sign out of all Questionable Focus apps?" (OIDC end-session endpoint), with optional `client_id`, `post_logout_redirect_uri` (registered for that app), `state` and `id_token_hint`. Someone already signed out goes straight back. An unregistered return address gets "This sign-out link isn't right" (400), never a redirect |
+| `GET /sign-out` | "Sign out of all Questionable Focus apps?" (OIDC end-session endpoint), by GET, with optional `client_id`, `post_logout_redirect_uri` (registered for that app, so it needs `client_id`), `state` and `id_token_hint`. Someone already signed out goes straight back. An unregistered return address gets "This sign-out link isn't right" (400), never a redirect |
 | `POST /sign-out` | Signs out of all apps: revokes the session and its app sessions, clears the cookie and redirects to the app's `post_logout_redirect_uri` (with `state`), or `/` |
 | `GET /api/health` | `{ "status": "ok", "environment": "production", "commit": "<sha>", "version": { "id", "deployedAt" } }`, never cached. `commit` is the Git commit the build came from (`APP_COMMIT_SHA` in CI, `git rev-parse HEAD` locally, `dev` outside a Git checkout) |
 

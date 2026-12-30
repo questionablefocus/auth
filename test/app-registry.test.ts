@@ -73,3 +73,46 @@ describe("which callbacks each environment accepts", () => {
     expect(await pageText(response)).toContain("This sign-in link isn't right");
   });
 });
+
+const HIKING_HOME = "https://hiking.questionablefocus.com/";
+const HIKING_PREVIEW_HOME = "https://pr-42-hiking.questionable-focus.workers.dev/";
+
+describe("which post-logout return addresses each environment accepts", () => {
+  it.each([
+    ["production", "an exact production home page", "hiking", HIKING_HOME],
+    ["production", "dailies' production home page", "dailies", "https://dailies.questionablefocus.com/"],
+    ["preview", "an app's own PR preview", "hiking", HIKING_PREVIEW_HOME],
+    ["development", "localhost", "hiking", "http://localhost:5173/"],
+  ])("%s accepts %s", async (environment, _, clientId, returnTo) => {
+    Object.assign(workerEnv, { APP_ENVIRONMENT: environment });
+
+    const response = await new TestBrowser().get(signOutLink(clientId, returnTo));
+
+    expect(requireRedirect(response)).toBe(returnTo);
+  });
+
+  it.each([
+    ["production", "localhost", "hiking", "http://localhost:5173/"],
+    ["production", "a PR preview", "hiking", HIKING_PREVIEW_HOME],
+    ["production", "plain http", "hiking", "http://hiking.questionablefocus.com/"],
+    ["production", "another page on the app", "hiking", `${HIKING_HOME}plans`],
+    ["production", "another app's home page", "hiking", "https://dailies.questionablefocus.com/"],
+    ["production", "the fake app", "fake-app", "http://localhost:8788/"],
+    ["preview", "another app's preview", "hiking", "https://pr-42-dailies.questionable-focus.workers.dev/"],
+    ["preview", "a lookalike host", "hiking", "https://pr-42-hiking.questionable-focus.workers.dev.attacker.example/"],
+    ["development", "a production home page", "hiking", HIKING_HOME],
+  ])("%s refuses %s", async (environment, _, clientId, returnTo) => {
+    Object.assign(workerEnv, { APP_ENVIRONMENT: environment });
+
+    const response = await new TestBrowser().get(signOutLink(clientId, returnTo));
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get("Location")).toBeNull();
+    expect(await pageText(response)).toContain("This sign-out link isn't right");
+  });
+});
+
+/** An app's link to /sign-out, followed by someone already signed out, who goes straight back if it's registered. */
+function signOutLink(clientId: string, returnTo: string): string {
+  return `/sign-out?${new URLSearchParams({ client_id: clientId, post_logout_redirect_uri: returnTo })}`;
+}

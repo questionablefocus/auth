@@ -41,7 +41,7 @@ function AccountPage({ account, csrfToken }: { account: SignedInAccount; csrfTok
           Sign out of all apps
         </button>
         <p className="mt-2 text-sm text-stone-600">
-          Signs you out here and, within 15 minutes, of every Questionable Focus app on this device.
+          Signs you out here and, within 15 minutes, of every Questionable Focus app in this browser.
         </p>
       </form>
     </section>

@@ -8,12 +8,21 @@ const SIGN_OUT_PARAMETERS = ["client_id", "post_logout_redirect_uri", "state", "
 
 /**
  * A /sign-out request (OIDC RP-initiated logout) that checked out, and the app page to go back to once the person has
- * signed out of all apps (`backToApp`): its `post_logout_redirect_uri` with its `state`. Without one, the person stays
- * here, on the account page.
+ * signed out of all apps (`backToApp`): its `post_logout_redirect_uri`. Without one, the person stays here, on the
+ * account page. Only GET links with `client_id` are supported, as our apps send: the person confirms with a POST from
+ * our own page.
  */
-export type SignOutRequestCheck =
-  | { outcome: "valid"; backToApp: { appName: string; url: string } | null }
-  | { outcome: "invalid" };
+export type SignOutRequestCheck = { outcome: "valid"; backToApp: BackToApp | null } | { outcome: "invalid" };
+
+/**
+ * The app's registered page: `afterSigningOut` carries the app's `state`, which says signing out happened, so staying
+ * signed in goes back to `withoutSigningOut`, the same page without it.
+ */
+export interface BackToApp {
+  appName: string;
+  afterSigningOut: string;
+  withoutSigningOut: string;
+}
 
 /**
  * Checks a /sign-out request. A link repeating a parameter, naming an unknown app, or a return address that isn't
@@ -30,6 +39,6 @@ export function checkSignOutRequest(search: URLSearchParams): SignOutRequestChec
   if (clientId !== undefined && !app) return { outcome: "invalid" };
   if (redirectUri === undefined) return { outcome: "valid", backToApp: null };
   if (!app || !isRegisteredUrl(app.postLogoutRedirects, redirectUri, environment)) return { outcome: "invalid" };
-  const url = urlWithParameters(redirectUri, state ? { state } : {});
-  return { outcome: "valid", backToApp: { appName: app.name, url } };
+  const afterSigningOut = urlWithParameters(redirectUri, state ? { state } : {});
+  return { outcome: "valid", backToApp: { appName: app.name, afterSigningOut, withoutSigningOut: redirectUri } };
 }

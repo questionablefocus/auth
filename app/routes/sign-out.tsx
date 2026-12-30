@@ -5,7 +5,7 @@ import { CARD, InvalidLinkPage, PRIMARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
 import { type SignedInAccount, signedInAccount } from "~/lib/sessions.server";
-import { checkSignOutRequest } from "~/lib/sign-out-request.server";
+import { type BackToApp, checkSignOutRequest } from "~/lib/sign-out-request.server";
 import { signOutThisBrowser } from "~/lib/workos-sign-in.server";
 
 import type { Route } from "./+types/sign-out";
@@ -23,7 +23,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const signOut = checkSignOutRequest(new URL(request.url).searchParams);
   if (signOut.outcome === "invalid") return invalidLinkPage();
   const account = await signedInAccount(request);
-  if (!account) return redirect(signOut.backToApp?.url ?? "/");
+  if (!account) return redirect(signOut.backToApp?.afterSigningOut ?? "/");
   const { csrfToken, headers } = csrfTokenForForms(request);
   return data({ view: "confirm", account, backToApp: signOut.backToApp, csrfToken } as const, { headers });
 }
@@ -37,7 +37,7 @@ export async function action({ request }: Route.ActionArgs) {
   const signOut = checkSignOutRequest(new URL(request.url).searchParams);
   if (signOut.outcome === "invalid") return invalidLinkPage();
   const cookie = await signOutThisBrowser(request);
-  return redirect(signOut.backToApp?.url ?? "/", { headers: { "Set-Cookie": cookie } });
+  return redirect(signOut.backToApp?.afterSigningOut ?? "/", { headers: { "Set-Cookie": cookie } });
 }
 
 function invalidLinkPage() {
@@ -61,7 +61,7 @@ function ConfirmPage({
   csrfToken,
 }: {
   account: SignedInAccount;
-  backToApp: { appName: string; url: string } | null;
+  backToApp: BackToApp | null;
   csrfToken: string;
 }) {
   return (
@@ -70,8 +70,8 @@ function ConfirmPage({
         Sign out of all Questionable Focus apps?
       </h1>
       <p className="mt-2 text-stone-700">
-        You'll be signed out here, and every Questionable Focus app you've signed in to on this device will sign you out
-        within 15 minutes.
+        You'll be signed out here, and every Questionable Focus app you've signed in to in this browser will sign you
+        out within 15 minutes.
       </p>
       <AccountSummary account={account} />
       {/* No `action`: it posts to this page's own URL, with the app's parameters. */}
@@ -81,7 +81,10 @@ function ConfirmPage({
           Sign out of all apps
         </button>
       </form>
-      <a href={backToApp?.url ?? "/"} className="mt-4 inline-flex font-medium underline underline-offset-4">
+      <a
+        href={backToApp?.withoutSigningOut ?? "/"}
+        className="mt-4 inline-flex font-medium underline underline-offset-4"
+      >
         {backToApp ? `Stay signed in and go back to ${backToApp.appName}` : "Stay signed in"}
       </a>
     </section>
