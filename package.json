@@ -15,6 +15,9 @@
     "format:check": "oxfmt --check",
     "test": "pnpm build && vitest run",
     "e2e": "playwright test",
+    "db:migrate:local": "node scripts/apply-d1-migrations.ts local",
+    "db:migrate:preview": "node scripts/apply-d1-migrations.ts preview",
+    "db:migrate:production": "node scripts/apply-d1-migrations.ts production",
     "deploy:production": "pnpm build && wrangler deploy --tag \"$(git rev-parse --short HEAD)\""
   },
   "dependencies": {

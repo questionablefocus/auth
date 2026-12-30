@@ -19,6 +19,11 @@ export function createWorkOSClient(env: WorkOSEnv): WorkOS {
   });
 }
 
+/** Whether this environment can talk to WorkOS. Production can't until WORKOS_API_KEY is set (PLAN A5). */
+export function isWorkOSConfigured(env: WorkOSEnv): boolean {
+  return Boolean(env.WORKOS_API_KEY && env.WORKOS_CLIENT_ID);
+}
+
 function requireSetting(env: WorkOSEnv, name: "WORKOS_API_KEY" | "WORKOS_CLIENT_ID"): string {
   const value = env[name];
   if (!value) {
