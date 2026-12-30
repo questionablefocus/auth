@@ -10,7 +10,7 @@ The steps:
 4. [Add three routes](#4-add-three-routes): `/auth/sign-in`, `/auth/callback` and `/auth/sign-out`.
 5. [Read the session](#5-read-the-session) in loaders.
 
-Then: [local development](#local-development), [previews](#previews), [releasing and upgrading the client](#releasing-and-upgrading-the-client), and the [rules for app authors](#rules-for-app-authors).
+Then: [testing the app](#testing-the-app), [local development](#local-development), [previews](#previews), [releasing and upgrading the client](#releasing-and-upgrading-the-client), and the [rules for app authors](#rules-for-app-authors).
 
 ## 1. Register the app
 
@@ -209,9 +209,67 @@ Keep the cookie small: don't add to it.
 
 Hiking keeps rendered pages in the edge cache for everyone (`workers/page-cache.ts`). A page that shows who's signed in must never be cached, so requests carrying the session cookie (`__Host-hiking_session`) must skip the cache, not just responses with `Set-Cookie`: within 15 minutes of a check, a signed-in page sets no cookie.
 
+## Testing the app
+
+App tests don't need this auth service or the WorkOS emulator: the client's testing kit has a fake auth service, `@questionablefocus/auth-client/testing`. It serves the same endpoints at the same paths, makes its own signing key, and signs a test person in without asking. It keeps everything in memory, for as long as it runs. Never let a deployed app reach one: anyone could sign in as anyone.
+
+- `createFakeIssuer({ issuer, apps, person? })` returns `{ issuer, fetch(request), signOutEverywhere() }`, Web APIs only.
+- `startFakeIssuer({ apps, person?, port? })`, from `@questionablefocus/auth-client/testing/node`, runs it on `http://localhost:<port>` (any free port by default), with `close()`.
+
+`apps` lists `{ clientId, clientSecret, redirectUris }`, the callbacks matched exactly, like the registry. It signs in `person` (`{ email, name?, picture?, emailVerified?, accountId? }`; by default "Test Person", `test-person@example.com`), or whoever an `/authorize` request's `login_hint` names by email. Each email always gets the same ULID-shaped account ID. Like the real service it checks client secrets and PKCE, uses each code once, rotates refresh tokens (with the 30-second grace for concurrent refreshes) and revokes at `/revoke`. Unlike it, it never shows a "Continue as …" page, has no invite-only apps or rate limits, and its `/sign-out` signs everyone out at once and goes straight back. `signOutEverywhere()` does the same from the test.
+
+**Vitest in workerd.** Start it in Node from a global setup and bind its URL as `AUTH_ISSUER`, as this repo does for the WorkOS emulator (`test/fake-issuer-setup.ts` and `test/fake-issuer.test.ts` here do exactly this):
+
+```ts
+// test/fake-issuer-setup.ts (listed in vitest.config.ts's globalSetup)
+import { startFakeIssuer } from "@questionablefocus/auth-client/testing/node";
+import type { TestProject } from "vitest/node";
+
+export const TEST_CLIENT_SECRET = "dailies-secret-for-the-tests-only-0123456789";
+
+export default async function startTheFakeIssuer(project: TestProject) {
+  const fakeIssuer = await startFakeIssuer({
+    apps: [{ clientId: "dailies", clientSecret: TEST_CLIENT_SECRET, redirectUris: ["https://dailies.test/auth/callback"] }],
+  });
+  project.provide("fakeIssuerUrl", fakeIssuer.issuer);
+  return () => fakeIssuer.close();
+}
+```
+
+```ts
+// vitest.config.ts
+cloudflareTest(async ({ inject }) => ({
+  miniflare: { bindings: { AUTH_ISSUER: inject("fakeIssuerUrl"), DAILIES_CLIENT_SECRET: TEST_CLIENT_SECRET } },
+}));
+```
+
+A test then plays the browser: it requests `/auth/sign-in` from the Worker, follows the redirect to the fake issuer with `fetch(location, { redirect: "manual" })` (adding `login_hint` to choose who signs in), and requests the callback it's sent back to with the sign-in cookie. The callback URL comes from the request's origin, so register the origin the tests use (`https://dailies.test` above). To sign everyone out from a test in workerd, fetch the client's `signOutOfAllAppsUrl`.
+
+**Playwright.** Run it as one of the `webServer`s, from a small script, and point the app at it (`AUTH_ISSUER=http://localhost:4181` in the `.dev.vars` the test server reads):
+
+```ts
+// e2e/fake-issuer.ts, started with `node e2e/fake-issuer.ts`; webServer url: http://localhost:4181/.well-known/jwks.json
+import { startFakeIssuer } from "@questionablefocus/auth-client/testing/node";
+
+await startFakeIssuer({
+  port: 4181,
+  apps: [{ clientId: "dailies", clientSecret: "<the test secret>", redirectUris: ["http://localhost:4180/auth/callback"] }],
+});
+```
+
+To sign in as someone else in one test, add `login_hint` on the way:
+
+```ts
+await page.route("http://localhost:4181/authorize?*", (route) => {
+  const url = new URL(route.request().url());
+  url.searchParams.set("login_hint", "ada@example.com");
+  return route.continue({ url: url.href });
+});
+```
+
 ## Local development
 
-`.dev.vars` sets `AUTH_ISSUER` and `<APP>_CLIENT_SECRET` (and the auth Worker's `.dev.vars` the same secret). Run the auth service locally with the WorkOS emulator:
+`.dev.vars` sets `AUTH_ISSUER` and `<APP>_CLIENT_SECRET`. The quickest way is the fake issuer: run the Playwright script above with the dev server's callback (`http://localhost:5173/auth/callback`) and set `AUTH_ISSUER` to it. To work against the real sign-in pages, run the auth service locally with the WorkOS emulator (the auth Worker's `.dev.vars` then needs the same secret):
 
 1. In this repo: `cp .dev.vars.example .dev.vars`, add `DAILIES_CLIENT_SECRET=<any value of 32 or more characters>`, then `pnpm db:migrate:local`, `pnpm dev:workos` in one terminal and `pnpm dev` (port 5173) in another.
 2. In the app: `AUTH_ISSUER=http://localhost:5173` and the same `DAILIES_CLIENT_SECRET` in `.dev.vars`, then `pnpm dev`.
@@ -220,7 +278,7 @@ The development registry accepts the app's callback on any localhost port. The c
 
 ## Previews
 
-App previews can't sign in yet: PLAN Q6's preview auth deployment, which would accept callbacks pinned to each app's preview hosts, isn't set up. Until it is, leave `AUTH_ISSUER` and the client secret unset on previews, so `authClient()` returns null: show sign-in as unavailable there, and everything else as for a signed-out person.
+App previews can't sign in yet: PLAN Q6's preview auth deployment, which would accept callbacks pinned to each app's preview hosts, isn't set up. Until it is, leave `AUTH_ISSUER` and the client secret unset on previews, so `authClient()` returns null: show sign-in as unavailable there, and everything else as for a signed-out person. Don't point a preview at the fake issuer: anyone who found it could sign in as anyone.
 
 ## Releasing and upgrading the client
 
