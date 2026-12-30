@@ -1,14 +1,23 @@
-import { AuthenticationException, type AuthenticationResponse, OauthException } from "@workos-inc/node";
+import {
+  AuthenticationException,
+  type AuthenticationResponse,
+  BadRequestException,
+  GenericServerException,
+  OauthException,
+} from "@workos-inc/node";
 import { env, waitUntil } from "cloudflare:workers";
 import { data, redirect } from "react-router";
 
 import { findOrCreateAccount } from "./accounts.server";
 import {
-  deletePendingEmailVerification,
-  findPendingEmailVerification,
-  pauseSignInForEmailVerification,
-} from "./pending-email-verifications.server";
-import { beginPendingSignIn, clearedSignInCookie, takePendingSignIn } from "./pending-sign-ins.server";
+  beginPendingSignIn,
+  clearedSignInCookie,
+  deletePendingSignIn,
+  findSignInAwaitingEmailCode,
+  pauseSignInForEmailCode,
+  type SignInAtProvider,
+  takePendingSignIn,
+} from "./pending-sign-ins.server";
 import { replaceSession } from "./sessions.server";
 import { SIGN_IN_PROBLEM_STATUS, type SignInProblem } from "./sign-in-problem";
 import { SIGN_IN_PROVIDERS, type SignInProvider } from "./sign-in-providers";
@@ -16,7 +25,7 @@ import { newToken } from "./tokens.server";
 import { createWorkOSClient, isWorkOSConfigured } from "./workos.server";
 
 /** Where a step of signing in leads: on to `redirectTo`, or to a page explaining the problem. Either way, `cookies` to set. */
-type SignInStep = { redirectTo: string; cookies: string[] } | { problem: SignInProblem; cookies: string[] };
+export type SignInStep = { redirectTo: string; cookies: string[] } | { problem: SignInProblem; cookies: string[] };
 
 /** The route's response to a step: a redirect, or the problem page's data with its status. */
 export function respondToSignInStep(step: SignInStep) {
@@ -34,7 +43,7 @@ export async function startWorkOSSignIn(request: Request, provider: SignInProvid
   const workos = createWorkOSClient(env);
   const state = newToken();
   const pkce = await workos.pkce.generate();
-  const signInCookie = await beginPendingSignIn({ state, codeVerifier: pkce.codeVerifier });
+  const signInCookie = await beginPendingSignIn({ provider, state, codeVerifier: pkce.codeVerifier });
   const authorizationUrl = workos.userManagement.getAuthorizationUrl({
     provider: SIGN_IN_PROVIDERS[provider],
     redirectUri: new URL("/callback/workos", request.url).href,
@@ -65,26 +74,53 @@ export async function finishWorkOSSignIn(request: Request): Promise<SignInStep> 
       codeVerifier: pending.codeVerifier,
     });
   } catch (error) {
-    if (isEmailVerificationRequired(error)) return pauseForEmailVerification(error);
-    return { problem: problemFromWorkOSError(error), cookies };
+    return stepAfterRefusedSignIn(error, pending, cookies);
   }
   return completeSignIn(request, authentication, cookies);
 }
 
-/** What the "Check your email" page shows: the address WorkOS sent the code to, or null when nothing is waiting for one. */
-export async function emailAwaitingVerification(request: Request): Promise<string | null> {
-  return (await findPendingEmailVerification(request))?.email ?? null;
+/**
+ * Where a sign-in goes when WorkOS won't finish it. Usually a problem page; but when WorkOS has emailed the person a
+ * code to prove their address (`email_verification_required`), the sign-in pauses for "Check your email". Exported so
+ * tests can hand it the emulator's real `email_verification_required`, which the emulator only gives password
+ * sign-ins.
+ */
+export async function stepAfterRefusedSignIn(
+  error: unknown,
+  pending: SignInAtProvider,
+  cookies: string[],
+): Promise<SignInStep> {
+  const challenge = emailCodeChallengeFrom(error);
+  if (!challenge) return { problem: problemFromWorkOSError(error), cookies };
+  const pausedSignInCookie = await pauseSignInForEmailCode({
+    ...challenge,
+    provider: pending.provider,
+    authorizeRequest: pending.authorizeRequest,
+  });
+  return { redirectTo: "/check-email", cookies: [pausedSignInCookie] };
 }
 
+/** What the "Check your email" page shows, or null when this browser has no sign-in waiting for a code. */
+export async function signInAwaitingEmailCode(
+  request: Request,
+): Promise<{ email: string; provider: SignInProvider } | null> {
+  const pending = await findSignInAwaitingEmailCode(request);
+  return pending && { email: pending.email, provider: pending.provider };
+}
+
+/** Where entering an emailed code leads: a sign-in step, or the code page again with what went wrong. */
+export type EmailCodeStep = SignInStep | { codeError: "wrong" | "unavailable" };
+
 /**
- * Finishes a sign-in paused for email verification with the code the person entered. A wrong code can be tried
- * again; a code WorkOS won't take any more (expired, or too many tries) means starting the sign-in again, which
- * emails a new one.
+ * Finishes a sign-in paused for an emailed code with the code the person entered. A wrong code can be tried again,
+ * and so can one WorkOS couldn't check; one WorkOS won't take any more (expired, used or too many tries) means
+ * starting the sign-in again, which emails a new one.
  */
-export async function finishEmailVerification(request: Request, code: string): Promise<SignInStep | "wrong-code"> {
-  const pending = await findPendingEmailVerification(request);
+export async function finishSignInWithEmailCode(request: Request, code: string): Promise<EmailCodeStep> {
+  const pending = await findSignInAwaitingEmailCode(request);
   if (!pending) return { problem: "expired", cookies: [] };
-  if (!code) return "wrong-code";
+  // Codes are six digits. Anything else is a typo, and shouldn't use up one of WorkOS's few tries.
+  if (!/^\d{6}$/.test(code)) return { codeError: "wrong" };
 
   let authentication;
   try {
@@ -93,12 +129,16 @@ export async function finishEmailVerification(request: Request, code: string): P
       pendingAuthenticationToken: pending.pendingAuthenticationToken,
     });
   } catch (error) {
-    if (workosErrorCode(error) === "invalid_one_time_code") return "wrong-code";
-    await deletePendingEmailVerification(pending.id);
-    const problem = isRefusedRequest(error) ? "code-expired" : problemFromWorkOSError(error);
-    return { problem, cookies: [clearedSignInCookie] };
+    const refusal = emailCodeRefusalFrom(error);
+    if (refusal === "wrong") return { codeError: "wrong" };
+    if (refusal === "no-longer-accepted") {
+      await deletePendingSignIn(pending.id);
+      return { problem: "code-expired", cookies: [clearedSignInCookie] };
+    }
+    console.error("WorkOS couldn't check an emailed code", describeError(error));
+    return { codeError: "unavailable" };
   }
-  await deletePendingEmailVerification(pending.id);
+  await deletePendingSignIn(pending.id);
   return completeSignIn(request, authentication, [clearedSignInCookie]);
 }
 
@@ -118,34 +158,28 @@ async function completeSignIn(
   return { redirectTo: "/", cookies: [...cookies, sessionCookie] };
 }
 
-type EmailVerificationRequired = AuthenticationException & { pendingAuthenticationToken: string };
-
-function isEmailVerificationRequired(error: unknown): error is EmailVerificationRequired {
-  return (
-    error instanceof AuthenticationException &&
-    error.code === "email_verification_required" &&
-    typeof error.pendingAuthenticationToken === "string"
-  );
+/** WorkOS's pending token and the address it emailed a code to, if `error` is `email_verification_required`. */
+function emailCodeChallengeFrom(error: unknown): { pendingAuthenticationToken: string; email: string } | null {
+  if (!(error instanceof AuthenticationException) || error.code !== "email_verification_required") return null;
+  const { pendingAuthenticationToken } = error;
+  const { email } = error.rawData;
+  return typeof pendingAuthenticationToken === "string" && typeof email === "string" && email
+    ? { pendingAuthenticationToken, email }
+    : null;
 }
 
-/** WorkOS has emailed the person a code: keep its pending token here and ask them for the code. */
-async function pauseForEmailVerification(error: EmailVerificationRequired): Promise<SignInStep> {
-  const email = typeof error.rawData.email === "string" ? error.rawData.email : "";
-  const signInCookie = await pauseSignInForEmailVerification({
-    pendingAuthenticationToken: error.pendingAuthenticationToken,
-    email,
-  });
-  return { redirectTo: "/check-email", cookies: [signInCookie] };
-}
+/** WorkOS's codes for an emailed code it won't take any more. */
+const EMAIL_CODE_NO_LONGER_ACCEPTED = new Set([
+  "one_time_code_expired",
+  "one_time_code_previously_used",
+  "one_time_code_too_many_attempts",
+]);
 
-/** WorkOS's error code, such as `invalid_one_time_code` or `one_time_code_expired`. */
-function workosErrorCode(error: unknown): unknown {
-  return error instanceof Error && "code" in error ? error.code : undefined;
-}
-
-/** A 400 from WorkOS: the code or the pending token can no longer be used (as opposed to WorkOS failing). */
-function isRefusedRequest(error: unknown): boolean {
-  return error instanceof Error && "status" in error && error.status === 400;
+/** How WorkOS refused an emailed code. It answers 400 with a `code`, which the SDK throws as either exception. */
+function emailCodeRefusalFrom(error: unknown): "wrong" | "no-longer-accepted" | null {
+  if (!(error instanceof GenericServerException || error instanceof BadRequestException)) return null;
+  if (error.code === "invalid_one_time_code") return "wrong";
+  return error.code && EMAIL_CODE_NO_LONGER_ACCEPTED.has(error.code) ? "no-longer-accepted" : null;
 }
 
 /**

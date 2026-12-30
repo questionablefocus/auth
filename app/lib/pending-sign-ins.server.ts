@@ -1,56 +1,132 @@
 import { env } from "cloudflare:workers";
 
 import { clearedHostCookie, hostCookie, readCookie, SIGN_IN_COOKIE } from "./cookies.server";
+import { isSignInProvider, type SignInProvider } from "./sign-in-providers";
 import { isWellFormedToken, newToken, sha256Hex } from "./tokens.server";
 import { newUlid } from "./ulid.server";
 
-/** How long a person has to finish signing in with Google or Microsoft. */
+/** How long a person has to finish each step of signing in: at the provider, or entering an emailed code. */
 const PENDING_SIGN_IN_LIFETIME_SECONDS = 10 * 60;
 
 export const clearedSignInCookie = clearedHostCookie(SIGN_IN_COOKIE);
 
+/** Common to every step: which provider it's with, and the paused /authorize request it will resume (A3). */
+interface SignInInProgress {
+  provider: SignInProvider;
+  authorizeRequest: string | null;
+}
+
+/** On its way to the provider, through WorkOS. */
+export interface SignInAtProvider extends SignInInProgress {
+  codeVerifier: string;
+}
+
+/** Waiting for the code WorkOS emailed (`email_verification_required`). */
+export interface SignInAwaitingEmailCode extends SignInInProgress {
+  id: string;
+  pendingAuthenticationToken: string;
+  email: string;
+}
+
+/** A row of pending_sign_ins: exactly one step's fields are filled (the table checks it). */
+interface PendingSignInRow extends SignInInProgress {
+  stateHash: string | null;
+  codeVerifier: string | null;
+  pendingAuthenticationToken: string | null;
+  email: string | null;
+}
+
 /**
- * Records a sign-in in progress, bound to this browser by the returned __Host-qf_sign_in cookie, and clears out
- * abandoned ones. `state` and the PKCE `codeVerifier` are for the WorkOS leg.
+ * Records a sign-in on its way to the provider, bound to this browser by the returned __Host-qf_sign_in cookie.
+ * `state` and the PKCE `codeVerifier` are for the WorkOS leg.
  */
-export async function beginPendingSignIn({ state, codeVerifier }: { state: string; codeVerifier: string }) {
+export async function beginPendingSignIn({
+  provider,
+  state,
+  codeVerifier,
+}: {
+  provider: SignInProvider;
+  state: string;
+  codeVerifier: string;
+}): Promise<string> {
+  return recordPendingSignIn({
+    provider,
+    authorizeRequest: null,
+    stateHash: await sha256Hex(state),
+    codeVerifier,
+    pendingAuthenticationToken: null,
+    email: null,
+  });
+}
+
+/**
+ * Pauses a sign-in until the person enters the code WorkOS emailed them. WorkOS's pending authentication token stays
+ * here, never in a URL, found by the returned __Host-qf_sign_in cookie.
+ */
+export async function pauseSignInForEmailCode(paused: Omit<SignInAwaitingEmailCode, "id">): Promise<string> {
+  return recordPendingSignIn({ ...paused, stateHash: null, codeVerifier: null });
+}
+
+/**
+ * Takes this browser's sign-in at the provider, if it was started with this `state`, deleting it so it can be used
+ * only once, if it hasn't expired. Anything else (no cookie, no such sign-in, another sign-in's state, expired) is
+ * null: the callback didn't come from a sign-in this browser started. A callback with the wrong state leaves the
+ * browser's real sign-in alone.
+ */
+export async function takePendingSignIn(request: Request, state: string | null): Promise<SignInAtProvider | null> {
+  const token = readCookie(request, SIGN_IN_COOKIE);
+  if (!isWellFormedToken(token) || !state) return null;
+  const pending = await env.CORE_DB.prepare(
+    `DELETE FROM pending_sign_ins WHERE token_hash = ? AND state_hash = ?
+     RETURNING provider, code_verifier AS codeVerifier, authorize_request AS authorizeRequest, expires_at AS expiresAt`,
+  )
+    .bind(await sha256Hex(token), await sha256Hex(state))
+    .first<SignInAtProvider & { expiresAt: string }>();
+  if (!pending || pending.expiresAt <= new Date().toISOString() || !isSignInProvider(pending.provider)) return null;
+  return { provider: pending.provider, codeVerifier: pending.codeVerifier, authorizeRequest: pending.authorizeRequest };
+}
+
+/** This browser's sign-in waiting for an emailed code, if it has one that hasn't expired. */
+export async function findSignInAwaitingEmailCode(request: Request): Promise<SignInAwaitingEmailCode | null> {
+  const token = readCookie(request, SIGN_IN_COOKIE);
+  if (!isWellFormedToken(token)) return null;
+  const pending = await env.CORE_DB.prepare(
+    `SELECT id, provider, pending_authentication_token AS pendingAuthenticationToken, email,
+            authorize_request AS authorizeRequest
+     FROM pending_sign_ins WHERE token_hash = ? AND pending_authentication_token IS NOT NULL AND expires_at > ?`,
+  )
+    .bind(await sha256Hex(token), new Date().toISOString())
+    .first<SignInAwaitingEmailCode>();
+  return pending && isSignInProvider(pending.provider) ? pending : null;
+}
+
+export async function deletePendingSignIn(id: string): Promise<void> {
+  await env.CORE_DB.prepare("DELETE FROM pending_sign_ins WHERE id = ?").bind(id).run();
+}
+
+/** Inserts a sign-in in progress, clears out abandoned ones, and returns the cookie that finds it. */
+async function recordPendingSignIn(row: PendingSignInRow): Promise<string> {
   const token = newToken();
   const now = new Date();
   const expiresAt = new Date(now.getTime() + PENDING_SIGN_IN_LIFETIME_SECONDS * 1000);
   await env.CORE_DB.batch([
     env.CORE_DB.prepare("DELETE FROM pending_sign_ins WHERE expires_at <= ?").bind(now.toISOString()),
     env.CORE_DB.prepare(
-      `INSERT INTO pending_sign_ins (id, token_hash, state_hash, code_verifier, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO pending_sign_ins (id, token_hash, provider, state_hash, code_verifier, pending_authentication_token,
+                                     email, authorize_request, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       newUlid(),
       await sha256Hex(token),
-      await sha256Hex(state),
-      codeVerifier,
+      row.provider,
+      row.stateHash,
+      row.codeVerifier,
+      row.pendingAuthenticationToken,
+      row.email,
+      row.authorizeRequest,
       now.toISOString(),
       expiresAt.toISOString(),
     ),
   ]);
   return hostCookie(SIGN_IN_COOKIE, token, PENDING_SIGN_IN_LIFETIME_SECONDS);
-}
-
-/**
- * Takes this browser's sign-in in progress, if it was started with this `state`, deleting it so it can be used only
- * once, and returns its PKCE verifier if it hasn't expired. Anything else (no cookie, no such sign-in, another
- * sign-in's state, expired) is null: the callback didn't come from a sign-in this browser started. A callback with the
- * wrong state leaves the browser's real sign-in alone.
- */
-export async function takePendingSignIn(
-  request: Request,
-  state: string | null,
-): Promise<{ codeVerifier: string } | null> {
-  const token = readCookie(request, SIGN_IN_COOKIE);
-  if (!isWellFormedToken(token) || !state) return null;
-  const pending = await env.CORE_DB.prepare(
-    "DELETE FROM pending_sign_ins WHERE token_hash = ? AND state_hash = ? RETURNING code_verifier, expires_at",
-  )
-    .bind(await sha256Hex(token), await sha256Hex(state))
-    .first<{ code_verifier: string; expires_at: string }>();
-  if (!pending || pending.expires_at <= new Date().toISOString()) return null;
-  return { codeVerifier: pending.code_verifier };
 }
