@@ -23,7 +23,9 @@
   "overrides": [
     {
       "files": ["test/**", "e2e/**"],
-      "plugins": ["eslint", "typescript", "unicorn", "oxc", "vitest", "import"]
+      "plugins": ["eslint", "typescript", "unicorn", "oxc", "vitest", "import"],
+      // Tests may assert through their own `expect…` helpers.
+      "rules": { "vitest/expect-expect": ["error", { "assertFunctionNames": ["expect", "expect*"] }] }
     },
     {
       "files": ["*.config.ts", "e2e/**"],

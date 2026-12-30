@@ -8,6 +8,8 @@ const PORT = Number(process.env.PLAYWRIGHT_PORT ?? 4182);
 const WORKOS_EMULATOR_PORT = Number(process.env.PLAYWRIGHT_WORKOS_PORT ?? PORT + 1);
 const WORKOS_EMULATOR_URL = `http://localhost:${WORKOS_EMULATOR_PORT}`;
 const isCI = Boolean(process.env.CI);
+// For the tests' own calls to the emulator (e2e/support/workos-emulator.ts). Playwright's workers load this file too.
+process.env.WORKOS_EMULATOR_URL = WORKOS_EMULATOR_URL;
 
 /**
  * The build copies a local .dev.vars into build/server, where `vite preview` reads it. Replacing that copy with the
@@ -39,7 +41,7 @@ export default defineConfig({
       timeout: 30_000,
     },
     {
-      command: `pnpm build && ${pointAppAtTheEmulator} && pnpm exec vite preview --port ${PORT} --strictPort`,
+      command: `pnpm build && ${pointAppAtTheEmulator} && pnpm db:migrate:local && pnpm exec vite preview --port ${PORT} --strictPort`,
       url: `http://localhost:${PORT}/api/health`,
       reuseExistingServer: !isCI,
       timeout: 120_000,

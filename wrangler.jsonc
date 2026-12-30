@@ -11,8 +11,8 @@
   "upload_source_maps": true,
   "version_metadata": { "binding": "VERSION_METADATA" },
 
-  // Production is served only from the custom domain. No preview URLs until PR previews get their own `previews`
-  // block, WorkOS staging and D1 (a later roadmap item).
+  // Production is served only from the custom domain. No preview URLs until PR previews get WorkOS staging and the
+  // rest of their `previews` block (a later roadmap item).
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "auth.questionablefocus.com", "custom_domain": true }],
@@ -25,5 +25,25 @@
     // Empty means the real WorkOS API. Declared so .dev.vars can still point it at the emulator once a `secrets` block
     // exists: wrangler then loads only declared keys from .dev.vars.
     "WORKOS_API_URL": "",
+  },
+  "d1_databases": [
+    {
+      "binding": "CORE_DB",
+      "database_name": "auth-core",
+      "database_id": "9945e247-5851-47bb-a526-6fd8b96b9e59",
+      "migrations_dir": "migrations/core",
+    },
+  ],
+
+  // PR previews don't inherit production bindings. Only the database is declared so far, so `pnpm db:migrate:preview`
+  // can keep it in step; preview URLs stay off until previews get WorkOS staging.
+  "previews": {
+    "d1_databases": [
+      {
+        "binding": "CORE_DB",
+        "database_name": "auth-preview-core",
+        "database_id": "5488414f-6f24-43a2-bc1c-25077e6e01d2",
+      },
+    ],
   },
 }

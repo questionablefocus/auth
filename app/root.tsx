@@ -50,7 +50,9 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
 
   if (isRouteErrorResponse(error)) {
     message = error.status === 404 ? "Page not found" : "Error";
-    details = error.status === 404 ? "The page you asked for doesn't exist." : error.statusText || details;
+    if (error.status === 404) details = "The page you asked for doesn't exist.";
+    else if (typeof error.data === "string") details = error.data;
+    else details = error.statusText || details;
   } else if (import.meta.env.DEV && error instanceof Error) {
     details = error.message;
     stack = error.stack;

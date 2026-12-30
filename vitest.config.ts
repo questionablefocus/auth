@@ -1,4 +1,6 @@
-import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import path from "node:path";
+
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
 /** Without it the client would quietly use the real WorkOS API. test/global-setup.ts provides it. */
@@ -11,12 +13,13 @@ function requireEmulatorUrl(url: string | undefined): string {
 // the same server bundle and generated config that gets deployed.
 export default defineConfig({
   plugins: [
-    cloudflareTest(({ inject }) => ({
+    cloudflareTest(async ({ inject }) => ({
       wrangler: { configPath: "./build/server/wrangler.json" },
       remoteBindings: false,
       miniflare: {
-        // Set here so a local .dev.vars (copied into the build) never points tests at real WorkOS.
         bindings: {
+          CORE_DB_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, "migrations/core")),
+          // Set here so a local .dev.vars (copied into the build) never points tests at real WorkOS.
           WORKOS_API_KEY: "sk_test_default",
           WORKOS_CLIENT_ID: "client_emulator",
           WORKOS_API_URL: requireEmulatorUrl(inject("workosEmulatorUrl")),
@@ -30,5 +33,6 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     globalSetup: ["test/global-setup.ts"],
+    setupFiles: ["test/support/apply-migrations.ts"],
   },
 });
