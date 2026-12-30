@@ -1,5 +1,12 @@
 name: Set up Node and pnpm
 description: Installs pnpm and Node (versions from package.json and .nvmrc) and the project's dependencies.
+inputs:
+  registry-url:
+    description: A registry for setup-node to write an .npmrc for, authenticated with NODE_AUTH_TOKEN (for publishing).
+    default: ""
+  scope:
+    description: The package scope that registry serves.
+    default: ""
 runs:
   using: composite
   steps:
@@ -8,5 +15,7 @@ runs:
       with:
         node-version-file: .nvmrc
         cache: pnpm
+        registry-url: ${{ inputs.registry-url }}
+        scope: ${{ inputs.scope }}
     - run: pnpm install --frozen-lockfile
       shell: bash

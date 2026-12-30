@@ -16,7 +16,7 @@ Built:
 - Apps staying signed in: each app sign-in gets a refresh token (30 days from its last use), which the app's server exchanges at `/token` for new tokens. Every refresh replaces the refresh token and checks again that the account exists, the person hasn't signed out here, and the app still allows them. Reusing an old refresh token signs that app session out
 - Signing out: an app signs the person out of itself by revoking its refresh token at `/revoke`, and the next sign-in from that browser asks "Continue to <app> as … / Not you?", even for an app already used. "Sign out of all apps", on the account page or at `/sign-out` (linked from apps' signed-out pages, and coming back to them), ends the auth session and every app session from it; apps notice at their next refresh, within 15 minutes
 - Rate limits on the sign-in endpoints
-- A shared client for apps, `@questionablefocus/auth-client` (`packages/client`), installed from this repo at a `client-v<semver>` tag, with a testing kit (a fake auth service for apps' tests), and a guide to integrating an app, [docs/integrating-an-app.md](docs/integrating-an-app.md)
+- A shared client for apps, `@questionablefocus/auth-client` (`packages/client`), published to GitHub Packages' npm registry by pushing a `client-v<version>` tag, with a testing kit (a fake auth service for apps' tests), and a guide to integrating an app, [docs/integrating-an-app.md](docs/integrating-an-app.md)
 - `GET /api/health`, reporting the environment, the deployed commit and the Worker version
 
 Planned:
@@ -79,9 +79,9 @@ Server code reads bindings with `import { env } from "cloudflare:workers"`. `pnp
 
 ## Integration
 
-Apps sign in with the shared client, `@questionablefocus/auth-client`, as [docs/integrating-an-app.md](docs/integrating-an-app.md) describes: register the app in `app/apps.ts`, set its client secret on both Workers, install the client at a tag (`pnpm add "github:questionablefocus/auth#client-v<semver>&path:packages/client"`), and add `/auth/sign-in`, `/auth/callback` and `/auth/sign-out`. The client keeps the app's session in an encrypted `__Host-` cookie, refreshes it with `/token` once it's 15 minutes old, and revokes it at `/revoke` on sign-out; its `signOutOfAllAppsUrl` links to `/sign-out`. Nothing integrates yet (PLAN A7, A8).
+Apps sign in with the shared client, `@questionablefocus/auth-client`, as [docs/integrating-an-app.md](docs/integrating-an-app.md) describes: register the app in `app/apps.ts`, set its client secret on both Workers, install the client from GitHub Packages (an `.npmrc` for the `@questionablefocus` scope, a token with `read:packages`, then `pnpm add @questionablefocus/auth-client@^0.1.0`), and add `/auth/sign-in`, `/auth/callback` and `/auth/sign-out`. The client keeps the app's session in an encrypted `__Host-` cookie, refreshes it with `/token` once it's 15 minutes old, and revokes it at `/revoke` on sign-out; its `signOutOfAllAppsUrl` links to `/sign-out`. Nothing integrates yet (PLAN A7, A8).
 
-**The client** (`packages/client`) is TypeScript in `src/`, built with `tsc` into `dist/` (plain ESM JavaScript and `.d.ts` files), which is committed, because apps install it straight from Git, with no build step. `pnpm client:build` rebuilds it (`pnpm typecheck`, `pnpm test` and the end-to-end tests do so first), and CI fails if the committed build doesn't match the source. Its one runtime dependency is `oauth4webapi`. It's a pnpm workspace package (`pnpm-workspace.yaml`), installed with its own dependencies and used by the root as a dev dependency (`workspace:*`), so the tests import its build as apps do. To release it, bump `version` in its `package.json` in the PR, then tag the merge `client-v<semver>` (see the guide).
+**The client** (`packages/client`) is TypeScript in `src/`, built with `tsc` into `dist/` (plain ESM JavaScript and `.d.ts` files, gitignored), which is what's published. `pnpm client:build` builds it, and `pnpm typecheck`, `pnpm test` and the end-to-end tests do so first, so a fresh clone needs no extra step (run `pnpm client:build` once if your editor can't find its types). Its one runtime dependency is `oauth4webapi`. It's a pnpm workspace package (`pnpm-workspace.yaml`), installed with its own dependencies and used by the root as a dev dependency (`workspace:*`), so the tests import its build as apps do, and working on this repo needs no GitHub Packages token. To release it, bump `version` in its `package.json` in a PR, and after merging push the tag `client-v<version>`: `.github/workflows/publish-client.yml` checks the tag matches the version and is on `main`, runs the typecheck and Worker tests, and publishes it (see the guide).
 
 Other apps can use any OIDC client library instead, pointed at `https://auth.questionablefocus.com/.well-known/openid-configuration` (authorization code with PKCE `S256`, `client_secret_basic` or `client_secret_post`). `test/oidc-library.test.ts` signs in, refreshes and signs out with `oauth4webapi`, which openid-client and Auth.js build on.
 
@@ -102,7 +102,7 @@ Other apps can use any OIDC client library instead, pointed at `https://auth.que
 | `pnpm lint` / `pnpm lint:fix` | Lint with [oxlint](https://oxc.rs/docs/guide/usage/linter) |
 | `pnpm format` / `pnpm format:check` | Format with [oxfmt](https://oxc.rs/docs/guide/usage/formatter) |
 | `pnpm typecheck` | Build the client, generate Worker and route types, then type-check |
-| `pnpm client:build` | Build the shared client (`packages/client/src`) into `packages/client/dist`, which is committed |
+| `pnpm client:build` | Build the shared client (`packages/client/src`) into `packages/client/dist` (gitignored), as it's published |
 | `pnpm db:migrate:local` / `db:migrate:preview` / `db:migrate:production` | Apply the D1 migrations in `migrations/core` to the local, preview or production database. CI migrates production before each deploy |
 | `pnpm test` | Build the client and the Worker, then run the Worker tests (Vitest with `@cloudflare/vitest-plugin`) against the built Worker, through HTTP, each file with a freshly migrated local D1. They start their own WorkOS emulator (see Testing) |
 | `pnpm e2e` | Playwright tests, desktop and mobile Chromium, against a production build on port 4182 (with the local D1 migrated) and its own interactive WorkOS emulator on the next port, seeded from `workos-emulate.config.yaml` and the fake app (`e2e/fake-app/server.ts`) on the one after (set `PLAYWRIGHT_PORT` to use others, and `PLAYWRIGHT_WORKOS_PORT` or `PLAYWRIGHT_FAKE_APP_PORT` for one alone). Run `pnpm exec playwright install chromium` once first |
@@ -146,13 +146,15 @@ Leave out `WORKOS_API_URL`, or leave it empty. Staging accepts the redirect `htt
 
 | Check | Runs when the PR changes |
 |---|---|
-| **Lint, format and typecheck** (and the client's committed build matching its source) | Anything but Markdown and `docs/` |
+| **Lint, format and typecheck** | Anything but Markdown and `docs/` |
 | **Worker tests** | The app (`app/`, `workers/`, `migrations/`, `scripts/`, `package.json`, `pnpm-lock.yaml`, `.nvmrc`, `.dev.vars.example`, the Vite, React Router, TypeScript and Wrangler config), the client (`packages/`), `test/`, `vitest.config.ts`, or CI itself (`ci.yml`, `.github/actions/`) |
 | **End-to-end tests** | The app, the client, `e2e/`, `playwright.config.ts`, `workos-emulate.config.yaml`, or CI itself |
 
 A single **CI result** check sums them up (skipped checks pass), so it's the only check branch protection needs. A docs-only PR runs none of them. Superseded PR runs are cancelled. There are no PR previews yet.
 
-**Merging to `main`.** CI doesn't repeat the checks, because the PR ran them. It compares the merge with the commit production runs (from `/api/health`). If anything that can change production differs, CI applies any new D1 migrations to `auth-core`, deploys to https://auth.questionablefocus.com and checks that `/api/health` reports the new commit. Docs, the client (`packages/`), the tests (`test/`, `e2e/`, their config and `workos-emulate.config.yaml`) and `dependabot.yml` don't count. When `pnpm-lock.yaml` or the Playwright browser action changes, CI also caches the Playwright browser on `main`, because PR runs can only restore caches from `main` or their own branch.
+**Merging to `main`.** CI doesn't repeat the checks, because the PR ran them. It compares the merge with the commit production runs (from `/api/health`). If anything that can change production differs, CI applies any new D1 migrations to `auth-core`, deploys to https://auth.questionablefocus.com and checks that `/api/health` reports the new commit. Docs, the client (`packages/`), the tests (`test/`, `e2e/`, their config and `workos-emulate.config.yaml`) `dependabot.yml` and the client's publish workflow don't count. When `pnpm-lock.yaml` or the Playwright browser action changes, CI also caches the Playwright browser on `main`, because PR runs can only restore caches from `main` or their own branch.
+
+**Releasing the client.** Pushing a `client-v<version>` tag runs `.github/workflows/publish-client.yml`, which publishes `packages/client` to GitHub Packages with the workflow's own token (`packages: write`), so it needs no secret. See [Releasing and upgrading the client](docs/integrating-an-app.md#releasing-and-upgrading-the-client).
 
 ### GitHub secret
 

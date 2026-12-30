@@ -6,7 +6,7 @@ The steps:
 
 1. [Register the app](#1-register-the-app) here, in `app/apps.ts`.
 2. [Give it a client secret](#2-give-it-a-client-secret), on both Workers.
-3. [Install the client](#3-install-the-client) at a tag.
+3. [Install the client](#3-install-the-client) from GitHub Packages.
 4. [Add three routes](#4-add-three-routes): `/auth/sign-in`, `/auth/callback` and `/auth/sign-out`.
 5. [Read the session](#5-read-the-session) in loaders.
 
@@ -45,13 +45,59 @@ The app also needs the auth service's origin. It isn't secret, so it goes in `va
 
 ## 3. Install the client
 
-Apps install the client straight from this repo, at a release tag, with no build step:
+The client is published to GitHub Packages' npm registry, as `@questionablefocus/auth-client`. Installing it always needs a GitHub token with `read:packages`, even though the package is public: GitHub Packages doesn't serve npm packages anonymously. Everything else still comes from npm.
 
-```sh
-pnpm add "github:questionablefocus/auth#client-v0.1.0&path:packages/client"
+**`.npmrc`**, committed at the app's root, sends the `@questionablefocus` scope to GitHub Packages and reads the token from the environment (never commit a token):
+
+```ini
+@questionablefocus:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
 ```
 
-which adds `"@questionablefocus/auth-client": "github:questionablefocus/auth#client-v0.1.0&path:packages/client"` to `dependencies`. pnpm downloads the tag's tarball, takes `packages/client` from it (its committed `dist/`: plain ESM JavaScript and `.d.ts` files) and installs its one dependency, [`oauth4webapi`](https://github.com/panva/oauth4webapi), from npm. No install scripts run, so `onlyBuiltDependencies` needs nothing new. It works in the Worker build, `tsc -b` and Vitest in workerd, and in Node (for Playwright).
+**Locally**, use your GitHub CLI login, once it has the `read:packages` scope:
+
+```sh
+gh auth refresh -s read:packages          # once
+export NODE_AUTH_TOKEN=$(gh auth token)   # in each shell that installs, or in your shell profile
+pnpm add @questionablefocus/auth-client@^0.1.0
+```
+
+which adds `"@questionablefocus/auth-client": "^0.1.0"` to `dependencies`. The package is plain ESM JavaScript and `.d.ts` files, with one dependency, [`oauth4webapi`](https://github.com/panva/oauth4webapi), from npm. No install scripts run, so `onlyBuiltDependencies` needs nothing new. It works in the Worker build, `tsc -b` and Vitest in workerd, and in Node (for Playwright).
+
+**In CI**, every job that installs needs `packages: read`, and its install step needs the workflow's token:
+
+```yaml
+jobs:
+  test:
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@<sha> # as now
+      - uses: ./.github/actions/setup
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+```
+
+An `env` on a step that uses a composite action reaches the action's own steps, so the setup action's `pnpm install` gets it. A job's `permissions` replace the workflow's, so add `packages: read` to every job that installs: tests, end-to-end, deploys and any cache-warming job alike. Dependabot's PRs run the same jobs, with the same token.
+
+**Dependabot** needs its own token to see new versions. Add a registry to `.github/dependabot.yml` and list it in the npm update:
+
+```yaml
+registries:
+  github-packages:
+    type: npm-registry
+    url: https://npm.pkg.github.com
+    token: ${{ secrets.PACKAGES_READ_TOKEN }}
+
+updates:
+  - package-ecosystem: npm
+    directory: /
+    registries: [github-packages]
+    # ...as now
+```
+
+Then save a token as a **Dependabot** secret named `PACKAGES_READ_TOKEN` in the app's repo (Settings → Secrets and variables → Dependabot, not Actions): a classic personal access token with only the `read:packages` scope (GitHub Packages doesn't take fine-grained tokens), with an expiry, renewed before it lapses. Dependabot then raises PRs for new client versions, and the `.npmrc` scope keeps it looking for `@questionablefocus` packages on GitHub Packages only.
 
 Make one client per isolate, from the Worker's env:
 
@@ -305,18 +351,26 @@ App previews can't sign in yet: PLAN Q6's preview auth deployment, which would a
 
 ## Releasing and upgrading the client
 
-The client is released by tagging this repo `client-v<semver>` once the change is merged to `main`:
+The client is released by publishing it to GitHub Packages, which `.github/workflows/publish-client.yml` does when a `client-v<version>` tag is pushed:
 
-1. In the PR, bump `version` in `packages/client/package.json` and rebuild (`pnpm client:build`, which `pnpm typecheck` runs): `packages/client/dist` is committed, and CI fails if it doesn't match the source. Note what changed for apps in the PR.
-2. After merging, tag the merge commit and push the tag:
+1. In a PR, bump `version` in `packages/client/package.json` and note what changed for apps. Semver: a patch for fixes, a minor for anything new and compatible, a major (or, before 1.0, a minor) for anything an app must change.
+2. After merging, the coordinator tags the merge commit with that version and pushes the tag:
 
    ```sh
-   git tag client-v0.2.0 origin/main && git push origin client-v0.2.0
+   git fetch origin && git tag client-v0.2.0 origin/main && git push origin client-v0.2.0
    ```
 
-Tags are never moved or reused: apps' lockfiles pin the commit a tag pointed to. Semver: a patch for fixes, a minor for anything new and compatible, a major (or, before 1.0, a minor) for anything an app must change.
+3. The workflow checks the tag names the version in `package.json` and is on `main`, builds the client, runs the typecheck and the Worker tests (the client's own included), and publishes it with the workflow's token.
 
-An app upgrades by changing the tag in its `package.json` and running `pnpm install` (or `pnpm add "github:questionablefocus/auth#client-v0.2.0&path:packages/client"`). Dependabot doesn't follow Git tags well, and nothing tells it that `client-v` tags belong to this subdirectory package, so don't count on it to prompt the upgrade: check the client's tags (`git ls-remote --tags https://github.com/questionablefocus/auth 'client-v*'`) when touching sign-in, and upgrade apps by hand when a release matters to them. The client's own dependency, `oauth4webapi`, is a caret range, so apps get its fixes from their own lockfile updates.
+A version is published once: the registry refuses one it already has, so pushing a tag again fails the workflow. Fix a bad release with a new version, never by moving a tag.
+
+An app upgrades with `pnpm add @questionablefocus/auth-client@^0.2.0` (before 1.0, `^0.1.0` doesn't reach `0.2.0`), or gets patches from `pnpm update` or Dependabot, once its registry is set up (see [Install the client](#3-install-the-client)). The client's own dependency, `oauth4webapi`, is a caret range, so apps get its fixes from their own lockfile updates.
+
+### Who can install it
+
+The package is public while this repo is public, so any GitHub token with `read:packages` can install it. Publishing makes a new package private, so after its first publish someone with admin rights on the org's packages makes it public, under "Package settings" → "Change visibility" on its page (`github.com/orgs/questionablefocus/packages/npm/package/auth-client`).
+
+When this repo goes private, make the package private too, and in the same settings, under "Manage Actions access", add hiking and dailies with the Read role. Their CI's `GITHUB_TOKEN` can then still install it; the people and Dependabot tokens that install it need read access to this repo.
 
 ## Rules for app authors
 

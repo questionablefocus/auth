@@ -1,0 +1,55 @@
+name: Publish the client
+
+# Publishes packages/client to GitHub Packages when a release tag, client-v<its package.json version>, is pushed. Tags
+# are pushed by hand after the version bump is merged (docs/integrating-an-app.md). Never runs on pull requests.
+on:
+  push:
+    tags: ["client-v*"]
+
+concurrency:
+  group: publish-client-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    name: Publish @questionablefocus/auth-client
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # All of main's history, to check the tagged commit is on it.
+          fetch-depth: 0
+      - name: Check the tag matches the client's version
+        run: |
+          version=$(jq -r .version packages/client/package.json)
+          if [ "$GITHUB_REF_NAME" != "client-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match packages/client/package.json, which says $version: tag the commit that bumps it, as client-v$version."
+            exit 1
+          fi
+      - name: Check the tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME isn't on main: merge the release PR first, then tag its merge commit."
+            exit 1
+          fi
+      - uses: ./.github/actions/setup
+        with:
+          registry-url: https://npm.pkg.github.com
+          scope: "@questionablefocus"
+      # Both build the client first (pnpm client:build), so what's published is the build they checked: the Worker
+      # tests include the client's own (test/app-client.test.ts, test/fake-issuer.test.ts).
+      - run: pnpm typecheck
+      - run: pnpm test
+      # The registry refuses a version that's already published, so a repeated tag fails here.
+      - name: Publish to GitHub Packages
+        working-directory: packages/client
+        # The tag was checked above; pnpm's own Git checks expect a branch, and a tag checkout has none.
+        run: pnpm publish --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,2 +1,0 @@
-# The client is built from TypeScript and committed for apps to install from Git: collapse it in diffs.
-packages/client/dist/** linguist-generated=true
