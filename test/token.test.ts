@@ -5,7 +5,14 @@ import { appSignInEnv } from "~/lib/app-sign-in-env.server";
 
 import { FAKE_APP } from "./support/app-sign-in";
 import { TEST_ORIGIN, TestBrowser, hiddenFieldValue } from "./support/browser";
-import { codeForFakeApp, FAKE_APP_SECRET, postToToken, tokenRequestFields, verifiedIdToken } from "./support/token";
+import {
+  codeForFakeApp,
+  FAKE_APP_SECRET,
+  postToToken,
+  tokenRequestFields,
+  type TokenResponse,
+  verifiedIdToken,
+} from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 /** The Worker reads `env` on every request, so changing it here changes what the Worker sees. */
@@ -17,13 +24,6 @@ afterEach(() => {
   vi.useRealTimers();
   Object.assign(workerEnv, SETTINGS);
 });
-
-interface TokenResponse {
-  access_token: string;
-  id_token: string;
-  token_type: string;
-  expires_in: number;
-}
 
 describe("exchanging a code at /token", () => {
   it("returns an ID token for the account that signed in, which verifies against the published keys", async () => {
@@ -178,7 +178,7 @@ describe("client authentication at /token", () => {
 
 describe("requests /token refuses", () => {
   it.each([
-    ["another grant type", { grant_type: "refresh_token" }, "unsupported_grant_type"],
+    ["another grant type", { grant_type: "password" }, "unsupported_grant_type"],
     ["no code", { code: null }, "invalid_request"],
     ["no PKCE verifier", { code_verifier: null }, "invalid_request"],
   ])("refuses %s", async (_, fields, error) => {
@@ -364,10 +364,13 @@ describe("OpenID discovery", () => {
       authorization_endpoint: `${TEST_ORIGIN}/authorize`,
       token_endpoint: `${TEST_ORIGIN}/token`,
       userinfo_endpoint: `${TEST_ORIGIN}/userinfo`,
+      revocation_endpoint: `${TEST_ORIGIN}/revoke`,
       jwks_uri: `${TEST_ORIGIN}/.well-known/jwks.json`,
       response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
       id_token_signing_alg_values_supported: ["ES256"],
       token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
+      revocation_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
       code_challenge_methods_supported: ["S256"],
     });
   });

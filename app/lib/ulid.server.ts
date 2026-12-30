@@ -15,3 +15,7 @@ export function newUlid(now: number = Date.now()): string {
   const random = Array.from(randomBytes, (byte) => CROCKFORD_BASE32.charAt(byte % 32)).join("");
   return time + random;
 }
+
+export function isUlid(value: string): boolean {
+  return /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value);
+}

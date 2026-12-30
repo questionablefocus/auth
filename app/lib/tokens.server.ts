@@ -51,3 +51,41 @@ export async function tokensMatch(expected: string, actual: string): Promise<boo
 async function sha256(value: string): Promise<ArrayBuffer> {
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
 }
+
+/**
+ * `plaintext` encrypted (AES-GCM) under a key derived (HKDF) from `token`, so only someone holding the token can read
+ * it back (`unsealWithToken`). Each token's key seals one value.
+ */
+export async function sealWithToken(plaintext: string, token: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    await keyFromToken(token),
+    new TextEncoder().encode(plaintext),
+  );
+  return `${base64Url(iv)}.${base64Url(ciphertext)}`;
+}
+
+/** What `sealWithToken` sealed with `token`, or null if it wasn't sealed with this token. */
+export async function unsealWithToken(sealed: string, token: string): Promise<string | null> {
+  const [iv, ciphertext] = sealed.split(".").map((part) => bytesFromBase64Url(part));
+  if (!iv || !ciphertext) return null;
+  try {
+    return new TextDecoder().decode(
+      await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await keyFromToken(token), ciphertext),
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function keyFromToken(token: string): Promise<CryptoKey> {
+  const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(token), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: new TextEncoder().encode("sealed with token") },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}

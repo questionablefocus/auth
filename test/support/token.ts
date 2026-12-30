@@ -46,17 +46,23 @@ export function tokenRequestFields(
   return Object.fromEntries(Object.entries(allFields).filter((entry): entry is [string, string] => entry[1] !== null));
 }
 
-/** POSTs to /token, authenticating with HTTP Basic as `client` unless it's null. */
-export async function postToToken(
-  fields: Record<string, string>,
-  client: { id: string; secret: string } | null = { id: FAKE_APP.id, secret: FAKE_APP_SECRET },
-): Promise<Response> {
+/** An app's server, authenticated as `client` with HTTP Basic (unless it's null). */
+type AppClient = { id: string; secret: string } | null;
+
+const FAKE_APP_CLIENT: AppClient = { id: FAKE_APP.id, secret: FAKE_APP_SECRET };
+
+/** POSTs `fields` to /token, as `client`. */
+export async function postToToken(fields: Record<string, string>, client = FAKE_APP_CLIENT): Promise<Response> {
+  return postAsApp("/token", fields, client);
+}
+
+async function postAsApp(path: string, fields: Record<string, string>, client: AppClient): Promise<Response> {
   const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
   if (client) {
     const credentials = `${encodeURIComponent(client.id)}:${encodeURIComponent(client.secret)}`;
     headers.set("Authorization", `Basic ${btoa(credentials)}`);
   }
-  return exports.default.fetch(`${TEST_ORIGIN}/token`, { method: "POST", headers, body: new URLSearchParams(fields) });
+  return exports.default.fetch(`${TEST_ORIGIN}${path}`, { method: "POST", headers, body: new URLSearchParams(fields) });
 }
 
 /**
@@ -77,4 +83,37 @@ export async function verifiedIdToken(idToken: string) {
     },
   );
   return { claims: payload, header: protectedHeader };
+}
+
+/** What /token returns (RFC 6749 5.1). */
+export interface TokenResponse {
+  access_token: string;
+  id_token: string;
+  token_type: string;
+  expires_in: number;
+  refresh_token: string;
+}
+
+/**
+ * Signs `user` in to the fake app, in a new browser, and redeems the code as the app's server would. Returns its tokens
+ * and the browser, still signed in to the auth service.
+ */
+export async function tokensForFakeApp(
+  user: User,
+  parameters: Record<string, string | null> = {},
+): Promise<{ tokens: TokenResponse; browser: TestBrowser }> {
+  const { code, link, browser } = await codeForFakeApp(user, parameters);
+  const response = await postToToken(tokenRequestFields(code, link));
+  if (response.status !== 200) throw new Error(`/token answered ${response.status}`);
+  return { tokens: await response.json<TokenResponse>(), browser };
+}
+
+/** The app's server refreshing its app session with `refreshToken`, as `client`. */
+export async function postRefresh(refreshToken: string, client = FAKE_APP_CLIENT): Promise<Response> {
+  return postToToken({ grant_type: "refresh_token", refresh_token: refreshToken }, client);
+}
+
+/** The app's server revoking a token at /revoke (RFC 7009), as `client`. */
+export async function postToRevoke(fields: Record<string, string>, client = FAKE_APP_CLIENT): Promise<Response> {
+  return postAsApp("/revoke", fields, client);
 }
