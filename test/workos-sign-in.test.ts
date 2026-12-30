@@ -29,7 +29,7 @@ describe("the WorkOS client against the emulator", () => {
       code: callback.code,
       codeVerifier: pkce.codeVerifier,
     });
-    expect(user).toMatchObject({ id: ada.id, email: "ada@example.com", firstName: "Ada", emailVerified: true });
+    expect(user).toMatchObject({ id: ada.id, email: ada.email, firstName: "Ada", emailVerified: true });
   });
 
   it("refuses to build a client without an API key or client ID", () => {

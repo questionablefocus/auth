@@ -30,8 +30,5 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     globalSetup: ["test/global-setup.ts"],
-    setupFiles: ["test/support/setup.ts"],
-    // Every file shares the one WorkOS emulator, and each test empties it first, so files take turns.
-    fileParallelism: false,
   },
 });

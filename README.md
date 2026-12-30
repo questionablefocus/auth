@@ -88,7 +88,7 @@ Leave out `WORKOS_API_URL`, or leave it empty. Staging accepts the redirect `htt
 
 ### Testing
 
-- **Worker tests** start one WorkOS emulator for the run (`test/global-setup.ts`), holding nothing, and bind its URL to the Worker as `WORKOS_API_URL`. Before each test it's emptied again (`test/support/setup.ts`), so test files run one at a time. Tests add the users they need with `seedWorkOSUser` (`test/support/workos-emulator.ts`). The emulator redirects only to `localhost` and `auth.test`, the host the tests use.
+- **Worker tests** share one WorkOS emulator for the run (`test/global-setup.ts`), bound to the Worker as `WORKOS_API_URL`. It's never emptied, and test files run in parallel, so each test seeds its own users with `seedWorkOSUser` (`test/support/workos-emulator.ts`), which makes every email unique, and names who signs in with `loginHint`. Tests never assert on what else the emulator holds, such as how many users. It redirects only to `localhost` and `auth.test`, the host the tests use.
 - **Playwright** starts the emulator with `--interactive`, so the provider step is a sign-in page that tests fill in, and points the app at it rather than at a developer's `.dev.vars` (unless Playwright reuses a server already running on its port).
 
 ### Deploys
