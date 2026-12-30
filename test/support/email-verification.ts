@@ -16,10 +16,12 @@ import { seedWorkOSUser } from "./workos-emulator";
  * In production that answer comes from `authenticateWithCode` at /callback/workos. The emulator only gives it to
  * password sign-ins, so this takes the emulator's real answer to one and hands it to the step the callback takes
  * (which records the paused sign-in and sets its cookie). Only the callback's `catch` around the exchange isn't run.
+ * `appSignInUrl` is the /authorize link the sign-in started from, if it started from an app.
  */
 export async function leaveBrowserAtCheckEmail(
   browser: TestBrowser,
   provider: SignInProvider = "microsoft",
+  appSignInUrl?: string,
 ): Promise<{ user: User; code: string }> {
   const workos = createWorkOSClient(env).userManagement;
   const password = crypto.randomUUID();
@@ -33,13 +35,18 @@ export async function leaveBrowserAtCheckEmail(
 
   const step = await stepAfterRefusedSignIn(
     emailVerificationRequired,
-    { provider, codeVerifier: "not used", authorizeRequest: null },
+    { provider, codeVerifier: "not used", authorizeRequest: appSignInUrl ? pausedAppSignIn(appSignInUrl) : null },
     [],
   );
 
   expect(step).toMatchObject({ redirectTo: "/check-email" });
   browser.acceptCookies(step.cookies);
   return { user, code: await codeEmailedTo(emailVerificationRequired) };
+}
+
+/** How `pending_sign_ins.authorize_request` holds an app sign-in: its /authorize parameters. */
+function pausedAppSignIn(appSignInUrl: string): string {
+  return JSON.stringify(Object.fromEntries(new URL(appSignInUrl, "https://auth.test").searchParams));
 }
 
 async function codeEmailedTo(emailVerificationRequired: unknown): Promise<string> {

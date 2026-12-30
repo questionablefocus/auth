@@ -40,17 +40,33 @@ export async function replaceSession(
   };
 }
 
-/** The account signed in with this request's session cookie, if its session is live (not revoked or expired). */
-export async function signedInAccount(request: Request): Promise<SignedInAccount | null> {
+/** A live session (not revoked or expired) and who it signs in. */
+export interface SignedInSession {
+  sessionId: string;
+  accountId: string;
+  account: SignedInAccount;
+}
+
+/** The session in this request's cookie, if it's live. */
+export async function signedInSession(request: Request): Promise<SignedInSession | null> {
   const token = readCookie(request, SESSION_COOKIE);
   if (!isWellFormedToken(token)) return null;
-  return env.CORE_DB.prepare(
-    `SELECT accounts.email, accounts.name, accounts.picture_url AS pictureUrl
+  const row = await env.CORE_DB.prepare(
+    `SELECT sessions.id AS sessionId, accounts.id AS accountId, accounts.email, accounts.name,
+            accounts.picture_url AS pictureUrl
      FROM sessions JOIN accounts ON accounts.id = sessions.account_id
      WHERE sessions.token_hash = ? AND sessions.revoked_at IS NULL AND sessions.expires_at > ?`,
   )
     .bind(await sha256Hex(token), new Date().toISOString())
-    .first<SignedInAccount>();
+    .first<{ sessionId: string; accountId: string } & SignedInAccount>();
+  if (!row) return null;
+  const { sessionId, accountId, email, name, pictureUrl } = row;
+  return { sessionId, accountId, account: { email, name, pictureUrl } };
+}
+
+/** The account signed in with this request's session cookie, if its session is live. */
+export async function signedInAccount(request: Request): Promise<SignedInAccount | null> {
+  return (await signedInSession(request))?.account ?? null;
 }
 
 export const clearedSessionCookie = clearedHostCookie(SESSION_COOKIE);

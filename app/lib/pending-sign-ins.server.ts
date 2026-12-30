@@ -38,20 +38,17 @@ interface PendingSignInRow extends SignInInProgress {
 
 /**
  * Records a sign-in on its way to the provider, bound to this browser by the returned __Host-qf_sign_in cookie.
- * `state` and the PKCE `codeVerifier` are for the WorkOS leg.
+ * `state` and the PKCE `codeVerifier` are for the WorkOS leg; `authorizeRequest` is the app sign-in it resumes.
  */
 export async function beginPendingSignIn({
   provider,
   state,
   codeVerifier,
-}: {
-  provider: SignInProvider;
-  state: string;
-  codeVerifier: string;
-}): Promise<string> {
+  authorizeRequest,
+}: SignInAtProvider & { state: string }): Promise<string> {
   return recordPendingSignIn({
     provider,
-    authorizeRequest: null,
+    authorizeRequest,
     stateHash: await sha256Hex(state),
     codeVerifier,
     pendingAuthenticationToken: null,

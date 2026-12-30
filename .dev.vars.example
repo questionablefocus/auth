@@ -4,3 +4,7 @@
 WORKOS_API_KEY=sk_test_default
 WORKOS_CLIENT_ID=client_emulator
 WORKOS_API_URL=http://localhost:4100
+
+# Local development and tests: the development app registry (app/apps.ts), which accepts localhost callbacks and
+# knows the fake apps the tests sign in to. Production and previews set APP_ENVIRONMENT in wrangler.jsonc.
+APP_ENVIRONMENT=development

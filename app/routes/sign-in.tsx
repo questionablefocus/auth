@@ -3,6 +3,7 @@ import { data, redirect } from "react-router";
 import { CsrfField } from "~/components/csrf-field";
 import { GoogleLogo, MicrosoftLogo } from "~/components/provider-logos";
 import { SignInProblem } from "~/components/sign-in-problem";
+import { type AuthorizeRequest, checkAuthorizeRequest } from "~/lib/authorize-request.server";
 import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
 import { signedInAccount } from "~/lib/sessions.server";
 import { isSignInProvider, SIGN_IN_PROVIDER_NAMES, type SignInProvider } from "~/lib/sign-in-providers";
@@ -15,9 +16,10 @@ export function meta(): Route.MetaDescriptors {
 }
 
 export async function loader({ request }: Route.LoaderArgs) {
-  if (await signedInAccount(request)) throw redirect("/");
+  const appSignIn = appSignInOnThisPage(request);
+  if (await signedInAccount(request)) throw redirect(appSignIn ? `/authorize?${appSignIn.query}` : "/");
   const { csrfToken, headers } = csrfTokenForForms(request);
-  return data({ csrfToken }, { headers });
+  return data({ csrfToken, appName: appSignIn?.app.name ?? null }, { headers });
 }
 
 /** Sends the person to the provider they chose, through WorkOS, or explains why sign-in isn't available. */
@@ -26,7 +28,20 @@ export async function action({ request }: Route.ActionArgs) {
   await requireCsrfToken(request, form);
   const provider = form.get("provider");
   if (!isSignInProvider(provider)) throw data("That isn't a provider we sign in with.", { status: 400 });
-  return respondToSignInStep(await startWorkOSSignIn(request, provider));
+  return respondToSignInStep(await startWorkOSSignIn(request, provider, appSignInOnThisPage(request)));
+}
+
+/**
+ * The app sign-in this page is part of, when /authorize sent a signed-out person here: its parameters ride along in
+ * the page's URL, which the provider buttons post back to. A link that no longer checks out goes back to /authorize,
+ * which explains what's wrong with it.
+ */
+function appSignInOnThisPage(request: Request): AuthorizeRequest | null {
+  const search = new URL(request.url).searchParams;
+  if (!search.has("client_id")) return null;
+  const check = checkAuthorizeRequest(search);
+  if (check.outcome !== "valid") throw redirect(`/authorize?${search}`);
+  return check.request;
 }
 
 const PROVIDER_BUTTONS: { provider: SignInProvider; Logo: () => React.ReactNode }[] = [
@@ -35,19 +50,20 @@ const PROVIDER_BUTTONS: { provider: SignInProvider; Logo: () => React.ReactNode 
 ];
 
 export default function SignIn({ loaderData, actionData }: Route.ComponentProps) {
-  if (actionData?.problem) return <SignInProblem problem={actionData.problem} />;
+  if (actionData?.problem) return <SignInProblem {...actionData} />;
 
   return (
     <section aria-labelledby="sign-in" className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
       <h1 id="sign-in" className="text-2xl font-semibold">
-        Sign in to Questionable Focus
+        {loaderData.appName ? `Sign in to continue to ${loaderData.appName}` : "Sign in to Questionable Focus"}
       </h1>
       <p className="mt-2 text-stone-700">
         One account for every Questionable Focus app. New here? Continuing creates your Questionable Focus account.
       </p>
       <div className="mt-6 flex flex-col gap-3">
         {PROVIDER_BUTTONS.map(({ provider, Logo }) => (
-          // A whole-page POST, not a fetch, so the browser follows the redirect to the provider.
+          // A whole-page POST, not a fetch, so the browser follows the redirect to the provider. No `action`: it posts
+          // to this page's own URL, with the app sign-in's parameters.
           <form key={provider} method="post">
             <CsrfField token={loaderData.csrfToken} />
             <input type="hidden" name="provider" value={provider} />

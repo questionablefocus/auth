@@ -6,11 +6,18 @@ import { hiddenFieldValue, TEST_ORIGIN, type TestBrowser } from "./browser";
 
 export const WORKOS_CALLBACK = `${TEST_ORIGIN}/callback/workos`;
 
-/** Opens the sign-in page and presses "Continue with …". Returns the service's response (normally a redirect to WorkOS). */
-export async function pressContinueWith(browser: TestBrowser, provider: SignInProvider): Promise<Response> {
-  const signInPage = await browser.get("/sign-in");
+/**
+ * Opens the sign-in page (at `signInPath`, which may carry an app sign-in) and presses "Continue with …". Returns the
+ * service's response (normally a redirect to WorkOS).
+ */
+export async function pressContinueWith(
+  browser: TestBrowser,
+  provider: SignInProvider,
+  signInPath = "/sign-in",
+): Promise<Response> {
+  const signInPage = await browser.get(signInPath);
   const csrf = await hiddenFieldValue(signInPage, "csrf");
-  return browser.post("/sign-in", { csrf, provider });
+  return browser.post(signInPath, { csrf, provider });
 }
 
 /**

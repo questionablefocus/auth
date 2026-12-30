@@ -9,6 +9,7 @@ import { env, waitUntil } from "cloudflare:workers";
 import { data, redirect } from "react-router";
 
 import { findOrCreateAccount } from "./accounts.server";
+import { type AuthorizeRequest, pausedAuthorizeRequest, retryUrlFor, urlAfterSignIn } from "./authorize-request.server";
 import {
   beginPendingSignIn,
   clearedSignInCookie,
@@ -18,32 +19,50 @@ import {
   type SignInAtProvider,
   takePendingSignIn,
 } from "./pending-sign-ins.server";
-import { replaceSession } from "./sessions.server";
+import { clearedSessionCookie, replaceSession, revokeSessionInCookie } from "./sessions.server";
 import { SIGN_IN_PROBLEM_STATUS, type SignInProblem } from "./sign-in-problem";
 import { SIGN_IN_PROVIDERS, type SignInProvider } from "./sign-in-providers";
 import { newToken } from "./tokens.server";
 import { createWorkOSClient, isWorkOSConfigured } from "./workos.server";
 
-/** Where a step of signing in leads: on to `redirectTo`, or to a page explaining the problem. Either way, `cookies` to set. */
-export type SignInStep = { redirectTo: string; cookies: string[] } | { problem: SignInProblem; cookies: string[] };
+/**
+ * Where a step of signing in leads: on to `redirectTo`, or to a page explaining the problem, whose "Try again" goes to
+ * `retryUrl` (signing in again, for the same app if it started from one). Either way, `cookies` to set.
+ */
+export type SignInStep =
+  | { redirectTo: string; cookies: string[] }
+  | { problem: SignInProblem; cookies: string[]; retryUrl?: string };
 
 /** The route's response to a step: a redirect, or the problem page's data with its status. */
 export function respondToSignInStep(step: SignInStep) {
   const headers = new Headers(step.cookies.map((cookie) => ["Set-Cookie", cookie]));
   if ("redirectTo" in step) return redirect(step.redirectTo, { headers });
-  return data({ problem: step.problem }, { status: SIGN_IN_PROBLEM_STATUS[step.problem], headers });
+  return data(
+    { problem: step.problem, retryUrl: step.retryUrl ?? "/sign-in" },
+    { status: SIGN_IN_PROBLEM_STATUS[step.problem], headers },
+  );
 }
 
 /**
  * Starts signing in with a provider: records the sign-in against this browser and sends it to the provider, through
- * WorkOS, with the cookie that binds the sign-in to it. Fails closed where WorkOS isn't set up (production until A5).
+ * WorkOS, with the cookie that binds the sign-in to it. Signing in finishes with the app sign-in `appSignIn`, if it
+ * came from one. Fails closed where WorkOS isn't set up (production until A5).
  */
-export async function startWorkOSSignIn(request: Request, provider: SignInProvider): Promise<SignInStep> {
+export async function startWorkOSSignIn(
+  request: Request,
+  provider: SignInProvider,
+  appSignIn: AuthorizeRequest | null,
+): Promise<SignInStep> {
   if (!isWorkOSConfigured(env)) return { problem: "not-configured", cookies: [] };
   const workos = createWorkOSClient(env);
   const state = newToken();
   const pkce = await workos.pkce.generate();
-  const signInCookie = await beginPendingSignIn({ provider, state, codeVerifier: pkce.codeVerifier });
+  const signInCookie = await beginPendingSignIn({
+    provider,
+    state,
+    codeVerifier: pkce.codeVerifier,
+    authorizeRequest: appSignIn && pausedAuthorizeRequest(appSignIn),
+  });
   const authorizationUrl = workos.userManagement.getAuthorizationUrl({
     provider: SIGN_IN_PROVIDERS[provider],
     redirectUri: new URL("/callback/workos", request.url).href,
@@ -63,7 +82,10 @@ export async function finishWorkOSSignIn(request: Request): Promise<SignInStep> 
   const pending = await takePendingSignIn(request, callback.get("state"));
   const cookies = pending ? [clearedSignInCookie] : [];
   const providerError = callback.get("error");
-  if (providerError) return { problem: providerError === "access_denied" ? "cancelled" : "provider-error", cookies };
+  if (providerError) {
+    const problem = providerError === "access_denied" ? "cancelled" : "provider-error";
+    return { problem, cookies, retryUrl: retryUrlFor(pending?.authorizeRequest ?? null) };
+  }
   const code = callback.get("code");
   if (!pending || !code) return { problem: "expired", cookies };
 
@@ -76,7 +98,7 @@ export async function finishWorkOSSignIn(request: Request): Promise<SignInStep> 
   } catch (error) {
     return stepAfterRefusedSignIn(error, pending, cookies);
   }
-  return completeSignIn(request, authentication, cookies);
+  return completeSignIn(request, authentication, pending.authorizeRequest, cookies);
 }
 
 /**
@@ -91,7 +113,9 @@ export async function stepAfterRefusedSignIn(
   cookies: string[],
 ): Promise<SignInStep> {
   const challenge = emailCodeChallengeFrom(error);
-  if (!challenge) return { problem: problemFromWorkOSError(error), cookies };
+  if (!challenge) {
+    return { problem: problemFromWorkOSError(error), cookies, retryUrl: retryUrlFor(pending.authorizeRequest) };
+  }
   const pausedSignInCookie = await pauseSignInForEmailCode({
     ...challenge,
     provider: pending.provider,
@@ -133,19 +157,27 @@ export async function finishSignInWithEmailCode(request: Request, code: string):
     if (refusal === "wrong") return { codeError: "wrong" };
     if (refusal === "no-longer-accepted") {
       await deletePendingSignIn(pending.id);
-      return { problem: "code-expired", cookies: [clearedSignInCookie] };
+      return {
+        problem: "code-expired",
+        cookies: [clearedSignInCookie],
+        retryUrl: retryUrlFor(pending.authorizeRequest),
+      };
     }
     console.error("WorkOS couldn't check an emailed code", describeError(error));
     return { codeError: "unavailable" };
   }
   await deletePendingSignIn(pending.id);
-  return completeSignIn(request, authentication, [clearedSignInCookie]);
+  return completeSignIn(request, authentication, pending.authorizeRequest, [clearedSignInCookie]);
 }
 
-/** Signs the WorkOS user in here: finds or creates their account and starts a new session in this browser. */
+/**
+ * Signs the WorkOS user in here: finds or creates their account and starts a new session in this browser. Then on to
+ * the app sign-in it paused, if any, or their account.
+ */
 async function completeSignIn(
   request: Request,
   authentication: AuthenticationResponse,
+  pausedAppSignIn: string | null,
   cookies: string[],
 ): Promise<SignInStep> {
   const accountId = await findOrCreateAccount(authentication.user);
@@ -155,7 +187,7 @@ async function completeSignIn(
     workosSessionIdFrom(authentication.accessToken),
   );
   if (retiredWorkOSSessionId) revokeWorkOSSessionInBackground(retiredWorkOSSessionId);
-  return { redirectTo: "/", cookies: [...cookies, sessionCookie] };
+  return { redirectTo: urlAfterSignIn(pausedAppSignIn), cookies: [...cookies, sessionCookie] };
 }
 
 /** WorkOS's pending token and the address it emailed a code to, if `error` is `email_verification_required`. */
@@ -183,10 +215,20 @@ function emailCodeRefusalFrom(error: unknown): "wrong" | "no-longer-accepted" | 
 }
 
 /**
+ * Signs this browser out: revokes its session and, in the background, the WorkOS session it started. Returns the
+ * cookie that clears it.
+ */
+export async function signOutThisBrowser(request: Request): Promise<string> {
+  const workosSessionId = await revokeSessionInCookie(request);
+  if (workosSessionId) revokeWorkOSSessionInBackground(workosSessionId);
+  return clearedSessionCookie;
+}
+
+/**
  * Ends the WorkOS session a sign-in started, after the response, if WorkOS still has it. Best-effort: we never refresh
  * WorkOS sessions, so it has usually expired already (PLAN 1.3).
  */
-export function revokeWorkOSSessionInBackground(sessionId: string): void {
+function revokeWorkOSSessionInBackground(sessionId: string): void {
   const revoke = async () => createWorkOSClient(env).userManagement.revokeSession({ sessionId });
   waitUntil(
     revoke().catch((error: unknown) => {

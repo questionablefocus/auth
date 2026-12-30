@@ -1,15 +1,16 @@
 /** Reading server-rendered pages in tests, as a reader sees them. */
 
-function readable(text: string): string {
-  return text
-    .replaceAll("<!-- -->", "")
+function decoded(html: string): string {
+  return html
     .replaceAll("&#x27;", "'")
     .replaceAll("&quot;", '"')
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
-    .replaceAll("&amp;", "&")
-    .replaceAll(/\s+/g, " ")
-    .trim();
+    .replaceAll("&amp;", "&");
+}
+
+function readable(text: string): string {
+  return decoded(text.replaceAll("<!-- -->", "")).replaceAll(/\s+/g, " ").trim();
 }
 
 /** The text of each element matching `selector`, in page order, with a space wherever an element inside it starts. */
@@ -39,13 +40,14 @@ export async function textOf(html: string, selector: string): Promise<string> {
   return (await textsOf(html, selector)).join(" ");
 }
 
-/** The `attribute` of each element matching `selector`, in page order. */
+/** The `attribute` of each element matching `selector`, in page order, as the browser reads it. */
 export async function attributesOf(html: string, selector: string, attribute: string): Promise<(string | null)[]> {
   const values: (string | null)[] = [];
   await new HTMLRewriter()
     .on(selector, {
       element(element) {
-        values.push(element.getAttribute(attribute));
+        const value = element.getAttribute(attribute);
+        values.push(value === null ? null : decoded(value));
       },
     })
     .transform(new Response(html))
