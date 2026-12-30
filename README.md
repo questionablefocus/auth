@@ -37,9 +37,9 @@ Code layout: `app/` is the React Router app (routes in `app/routes.ts`, `GET /ap
 |---|---|---|
 | `WORKOS_API_KEY` | Secret, set with A5 (WorkOS production isn't activated yet) | `sk_test_default`, the emulator's key |
 | `WORKOS_CLIENT_ID` | `vars` in `wrangler.jsonc`: the production client | Any value: the emulator accepts every client ID |
-| `WORKOS_API_URL` | Unset: the real API | The [WorkOS emulator](https://github.com/workos/emulate), e.g. `http://localhost:4100` |
+| `WORKOS_API_URL` | Empty in `vars`: the real API | The [WorkOS emulator](https://github.com/workos/emulate), e.g. `http://localhost:4100` |
 
-The SDK's `workerd` export is fetch- and Web Crypto-based, so it needs no `nodejs_compat`.
+The SDK's `workerd` export uses `fetch` and Web Crypto and imports no `node:` modules.
 
 Server code reads bindings with `import { env } from "cloudflare:workers"`. `pnpm typegen` writes their types to `worker-configuration.d.ts` (gitignored). The Cloudflare Vite plugin is kept on v1, as in the sibling repos: v2 needs `cloudflare.config.ts` and the `cf` CLI, and Wrangler can't deploy its builds.
 
@@ -65,7 +65,7 @@ Nothing integrates yet. Apps will sign in through the OIDC-shaped endpoints in [
 | `pnpm format` / `pnpm format:check` | Format with [oxfmt](https://oxc.rs/docs/guide/usage/formatter) |
 | `pnpm typecheck` | Generate Worker and route types, then type-check |
 | `pnpm test` | Build, then run the Worker tests (Vitest with `@cloudflare/vitest-plugin`) against the built Worker, through HTTP. They start their own WorkOS emulator (see Testing) |
-| `pnpm e2e` | Playwright tests, desktop and mobile Chromium, against a production build on port 4182 and its own interactive WorkOS emulator on port 4183, seeded from `workos-emulate.config.yaml` (set `PLAYWRIGHT_PORT` and `PLAYWRIGHT_WORKOS_PORT` to use others). Run `pnpm exec playwright install chromium` once first |
+| `pnpm e2e` | Playwright tests, desktop and mobile Chromium, against a production build on port 4182 and its own interactive WorkOS emulator on the next port, seeded from `workos-emulate.config.yaml` (set `PLAYWRIGHT_PORT` to use others, and `PLAYWRIGHT_WORKOS_PORT` for the emulator alone). Run `pnpm exec playwright install chromium` once first |
 | `pnpm preview` | Build and serve the production build locally |
 | `pnpm deploy:production` | Build and deploy to production by hand, tagged with the current commit. Normally CI does this |
 
@@ -84,12 +84,12 @@ WORKOS_API_KEY=<the staging API key, from the WorkOS dashboard>
 WORKOS_CLIENT_ID=client_01JPJHZN8G9VCX2DJA6ETB34ZM
 ```
 
-Leave out `WORKOS_API_URL`. Staging accepts the redirect `http://localhost:5173/callback/workos`, so run `pnpm dev` on its default port.
+Leave out `WORKOS_API_URL`, or leave it empty. Staging accepts the redirect `http://localhost:5173/callback/workos`, so run `pnpm dev` on its default port.
 
 ### Testing
 
 - **Worker tests** start one WorkOS emulator for the run (`test/global-setup.ts`), holding nothing, and bind its URL to the Worker as `WORKOS_API_URL`. Before each test it's emptied again (`test/support/setup.ts`), so test files run one at a time. Tests add the users they need with `seedWorkOSUser` (`test/support/workos-emulator.ts`). The emulator redirects only to `localhost` and `auth.test`, the host the tests use.
-- **Playwright** starts the emulator with `--interactive`, so the provider step is a sign-in page that tests fill in, and points the app at it. A developer's `.dev.vars` is never used.
+- **Playwright** starts the emulator with `--interactive`, so the provider step is a sign-in page that tests fill in, and points the app at it rather than at a developer's `.dev.vars` (unless Playwright reuses a server already running on its port).
 
 ### Deploys
 
