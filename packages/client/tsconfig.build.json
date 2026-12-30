@@ -1,5 +1,5 @@
 {
-  // Builds dist/, which is committed: apps install this package straight from Git, with no build step.
+  // Builds dist/, which is what's published to GitHub Packages (gitignored here).
   "extends": "../../tsconfig.base.json",
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts"],

@@ -3,8 +3,14 @@
   "version": "0.1.0",
   "description": "Signs people in to a Questionable Focus app through auth.questionablefocus.com",
   "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/questionablefocus/auth.git",
+    "directory": "packages/client"
+  },
   "files": [
-    "dist"
+    "dist",
+    "README.md"
   ],
   "type": "module",
   "exports": {
@@ -20,6 +26,13 @@
       "types": "./dist/testing/node.d.ts",
       "default": "./dist/testing/node.js"
     }
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build"
   },
   "dependencies": {
     "oauth4webapi": "^3.8.9"
