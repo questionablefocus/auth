@@ -62,7 +62,8 @@ The auth service is a small **OpenID Connect–shaped identity provider** for ou
 - **Microsoft** means personal Microsoft accounts by default (WorkOS uses Microsoft's `/consumers` endpoint); work/school accounts must be enabled with WorkOS. WorkOS's default Microsoft credentials only work in staging, so production needs our own Azure app registration (A5).
 - **SDK:** `@workos-inc/node` (12.x; supports Cloudflare Workers, confirmed in A1). Pinned and kept current by Dependabot.
 - **Webhooks / events** (later): `user.updated` and `user.deleted` keep our copy of name, email and picture current.
-- **Environments:** a WorkOS *staging* environment for PR previews and a *production* environment for `auth.questionablefocus.com`. Google and Microsoft OAuth credentials are configured in the WorkOS dashboard per environment.
+- **Environments:** a WorkOS *staging* environment for PR previews and a *production* environment for `auth.questionablefocus.com`. Google and Microsoft OAuth credentials are configured in the WorkOS dashboard per environment. Staging uses WorkOS's default credentials and accepts the preview callback wildcard `https://*-auth.questionable-focus.workers.dev/callback/workos` (wildcards are staging-only; production is exact-match).
+- **Environment settings we rely on:** only Google and Microsoft OAuth enabled (no password, magic auth, passkeys or SSO); **MFA Off**, because "Required" makes social sign-ins enrol in TOTP, which our pages don't handle; email verification on (the "Check your email" step). WorkOS's own session (7-day maximum, 2-day inactivity) is only used at sign-in: we never refresh it, so a stored WorkOS session ID is usually expired and sign-out must tolerate that.
 - **WorkOS MCP server for coding agents.** `.mcp.json` registers `https://mcp.workos.com/mcp` so Claude Code can read and change WorkOS dashboard data (organizations, connections, users, branding and more) as the signed-in person, with their WorkOS role. Each person signs in with their own WorkOS account through `/mcp`. It defaults to a sandbox environment and only touches production when told to. It can't create or rotate API keys, client secrets or signing certificates, and strips secrets from its responses. It's a development tool only: the running service talks to WorkOS through the SDK.
 
 ### 1.4 Architecture on Cloudflare
@@ -96,7 +97,7 @@ Same stack and conventions as hiking and dailies, so the three repos feel the sa
 - Production accepts exact `https://` callback URLs only.
 - Only the preview auth deployment accepts app preview callbacks, matched by a pattern pinned to the full host (e.g. `^[a-z0-9]{8}-hiking\.<our-subdomain>\.workers\.dev$`; `*.workers.dev` alone is shared by every Cloudflare account).
 - `localhost` callbacks are accepted in local development only.
-- Preview auth has its own client secrets, signing key, issuer and D1 database; nothing issued by a preview is accepted by production apps.
+- Preview auth has its own client secrets, signing key, issuer and D1 database; nothing issued by a preview is accepted by production apps. Name the preview auth Worker so its host ends in `-auth.questionable-focus.workers.dev` (matching the WorkOS staging wildcard), or register its exact WorkOS redirect URI.
 
 ### 1.6 What an app does to use it
 
@@ -146,7 +147,7 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 
 ### Milestone 2: the apps use it
 
-- [ ] **A5 Production setup.** WorkOS production environment, Google OAuth credentials and our own Azure app registration for Microsoft, secrets, real sign-in on production verified by the user.
+- [ ] **A5 Production setup.** Activate WorkOS production billing (production is read-only until then), then the WorkOS production environment (redirect URI, SSO off), Google OAuth credentials and our own Azure app registration for Microsoft, secrets, real sign-in on production verified by the user.
 - [ ] **A6 Client and guide.** A small shared client (sign-in redirect, callback, session cookie, refresh) and an integration guide in `docs/`.
 - [ ] **A7 Dailies signs in.** Sign in from dailies; claim the anonymous player for the account (dailies repo, coordinated from here).
 - [ ] **A8 Hiking signs in.** Sign in from hiking; saved plans and place-type preferences per account (hiking repo).
@@ -185,3 +186,4 @@ None right now: Q1–Q6 are answered (see the decisions log).
 | Q5 | **Signed in for 400 days on the auth service** (the browser cookie maximum) **and 30 days rolling per app**, with apps checking back with the auth service at least every 15 minutes. | 2026-12-30 |
 | Q6 | **Previews:** the auth service's own PR previews use WorkOS staging. App previews (hiking, dailies) sign in against a preview auth deployment that accepts only callback hosts pinned to that app's previews, with its own secrets and signing key. | 2026-12-30 |
 | — | **WorkOS MCP server in the repo** (`.mcp.json`, project scope) so coding agents can manage WorkOS configuration with each person's own WorkOS sign-in. Sandbox by default; production changes need the user's explicit go-ahead. | 2026-12-30 |
+| — | **WorkOS staging configured** (via the WorkOS MCP): Google and Microsoft only, MFA off, redirect URIs for local dev and auth previews. Staging client `client_01JPJHZN8G9VCX2DJA6ETB34ZM`, production client `client_01JPJHZNHG6T1B14HSB7RC681R` (production waits on billing). | 2026-12-30 |
