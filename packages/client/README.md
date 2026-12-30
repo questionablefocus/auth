@@ -2,7 +2,7 @@
 
 Signs people in to a Questionable Focus app through [auth.questionablefocus.com](https://auth.questionablefocus.com): the sign-in redirect, the callback, the app's session in an encrypted `__Host-` cookie, refreshing it every 15 minutes, and signing out. Web APIs only, for React Router on Workers (and Node). It also has a testing kit, a fake auth service for apps' tests (`@questionablefocus/auth-client/testing`).
 
-It's published to GitHub Packages, so installing it needs a GitHub token with `read:packages`, even though the package is public. In the app's `.npmrc`:
+It's published to GitHub Packages as a private package, so installing it needs a GitHub token with `read:packages` that can read it: yours if you can read this repo, and an app's CI `GITHUB_TOKEN` once the app's repo has been granted access. In the app's `.npmrc`:
 
 ```ini
 @questionablefocus:registry=https://npm.pkg.github.com

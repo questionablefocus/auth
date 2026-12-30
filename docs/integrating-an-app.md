@@ -45,7 +45,7 @@ The app also needs the auth service's origin. It isn't secret, so it goes in `va
 
 ## 3. Install the client
 
-The client is published to GitHub Packages' npm registry, as `@questionablefocus/auth-client`. Installing it always needs a GitHub token with `read:packages`, even though the package is public: GitHub Packages doesn't serve npm packages anonymously. Everything else still comes from npm.
+The client is published to GitHub Packages' npm registry, as `@questionablefocus/auth-client`. The package is private (see [who can install it](#who-can-install-it)), so installing it needs a GitHub token with `read:packages` that can read it. (Even a public package would need one: GitHub Packages doesn't serve npm packages anonymously.) Everything else still comes from npm.
 
 **`.npmrc`**, committed at the app's root, sends the `@questionablefocus` scope to GitHub Packages and reads the token from the environment (never commit a token):
 
@@ -54,7 +54,7 @@ The client is published to GitHub Packages' npm registry, as `@questionablefocus
 //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
 ```
 
-**Locally**, use your GitHub CLI login, once it has the `read:packages` scope:
+**Locally**, use your GitHub CLI login, once it has the `read:packages` scope (you need read access to this repo):
 
 ```sh
 gh auth refresh -s read:packages          # once
@@ -79,7 +79,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-An `env` on a step that uses a composite action reaches the action's own steps, so the setup action's `pnpm install` gets it. A job's `permissions` replace the workflow's, so add `packages: read` to every job that installs: tests, end-to-end, deploys and any cache-warming job alike. Dependabot's PRs run the same jobs, with the same token.
+An `env` on a step that uses a composite action reaches the action's own steps, so the setup action's `pnpm install` gets it. A job's `permissions` replace the workflow's, so add `packages: read` to every job that installs: tests, end-to-end, deploys and any cache-warming job alike. Dependabot's PRs run the same jobs, with the same token. The token can read the package only once the app's repo has been granted access to it (see [who can install it](#who-can-install-it)).
 
 **Dependabot** needs its own token to see new versions. Add a registry to `.github/dependabot.yml` and list it in the npm update:
 
@@ -97,7 +97,7 @@ updates:
     # ...as now
 ```
 
-Then save a token as a **Dependabot** secret named `PACKAGES_READ_TOKEN` in the app's repo (Settings → Secrets and variables → Dependabot, not Actions): a classic personal access token with only the `read:packages` scope (GitHub Packages doesn't take fine-grained tokens), with an expiry, renewed before it lapses. Dependabot then raises PRs for new client versions, and the `.npmrc` scope keeps it looking for `@questionablefocus` packages on GitHub Packages only.
+Then save a token as a **Dependabot** secret named `PACKAGES_READ_TOKEN` in the app's repo (Settings → Secrets and variables → Dependabot, not Actions): a classic personal access token with only the `read:packages` scope (GitHub Packages doesn't take fine-grained tokens), made by someone with read access to this repo, with an expiry, renewed before it lapses. Dependabot then raises PRs for new client versions, and the `.npmrc` scope keeps it looking for `@questionablefocus` packages on GitHub Packages only.
 
 Make one client per isolate, from the Worker's env:
 
@@ -368,9 +368,9 @@ An app upgrades with `pnpm add @questionablefocus/auth-client@^0.2.0` (before 1.
 
 ### Who can install it
 
-The package is public while this repo is public, so any GitHub token with `read:packages` can install it. Publishing makes a new package private, so after its first publish someone with admin rights on the org's packages makes it public, under "Package settings" → "Change visibility" on its page (`github.com/orgs/questionablefocus/packages/npm/package/auth-client`).
+The package is private, and stays private: GitHub publishes a new package as private, and a package made public can never be made private again, while this repo is going private. Being linked to this repo (`repository` in its `package.json`), it inherits this repo's access, so people who can read this repo can install it with their own token, and so can a Dependabot token one of them made.
 
-When this repo goes private, make the package private too, and in the same settings, under "Manage Actions access", add hiking and dailies with the Read role. Their CI's `GITHUB_TOKEN` can then still install it; the people and Dependabot tokens that install it need read access to this repo.
+Apps' CI installs it with the workflow's `GITHUB_TOKEN`, which can only read the package once the app's repo is granted access. After the package's first publish, an org owner opens it (`github.com/orgs/questionablefocus/packages/npm/package/auth-client`), goes to "Package settings" → "Manage Actions access", and adds hiking and dailies with the Read role. A new app's repo is added the same way. Don't change its visibility.
 
 ## Rules for app authors
 
