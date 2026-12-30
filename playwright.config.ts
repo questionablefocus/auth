@@ -7,16 +7,24 @@ const PORT = Number(process.env.PLAYWRIGHT_PORT ?? 4182);
 // The next port, so each worktree's tests get their own emulator too, and never `pnpm dev:workos`'s 4100.
 const WORKOS_EMULATOR_PORT = Number(process.env.PLAYWRIGHT_WORKOS_PORT ?? PORT + 1);
 const WORKOS_EMULATOR_URL = `http://localhost:${WORKOS_EMULATOR_PORT}`;
+// The port after that: the fake app that signs in through the auth service (e2e/fake-app/server.ts).
+const FAKE_APP_PORT = Number(process.env.PLAYWRIGHT_FAKE_APP_PORT ?? PORT + 2);
+const FAKE_APP_CLIENT_SECRET = "fake-app-secret-for-tests-only";
 const isCI = Boolean(process.env.CI);
 // For the tests' own calls to the emulator (e2e/support/workos-emulator.ts). Playwright's workers load this file too.
 process.env.WORKOS_EMULATOR_URL = WORKOS_EMULATOR_URL;
+process.env.FAKE_APP_URL = `http://localhost:${FAKE_APP_PORT}`;
 
 /**
  * The build copies a local .dev.vars into build/server, where `vite preview` reads it. Replacing that copy with the
  * emulator defaults, and this emulator's URL (the last value wins), points the app at the test emulator whatever a
- * developer's .dev.vars says.
+ * developer's .dev.vars says. The fake app's client secret goes in too.
  */
-const pointAppAtTheEmulator = `cp .dev.vars.example build/server/.dev.vars && echo 'WORKOS_API_URL=${WORKOS_EMULATOR_URL}' >> build/server/.dev.vars`;
+const pointAppAtTheEmulator = [
+  "cp .dev.vars.example build/server/.dev.vars",
+  `echo 'WORKOS_API_URL=${WORKOS_EMULATOR_URL}' >> build/server/.dev.vars`,
+  `echo 'FAKE_APP_CLIENT_SECRET=${FAKE_APP_CLIENT_SECRET}' >> build/server/.dev.vars`,
+].join(" && ");
 
 export default defineConfig({
   testDir: "./e2e",
@@ -45,6 +53,17 @@ export default defineConfig({
       url: `http://localhost:${PORT}/api/health`,
       reuseExistingServer: !isCI,
       timeout: 120_000,
+    },
+    {
+      command: "node e2e/fake-app/server.ts",
+      env: {
+        FAKE_APP_PORT: String(FAKE_APP_PORT),
+        AUTH_ORIGIN: `http://localhost:${PORT}`,
+        FAKE_APP_CLIENT_SECRET,
+      },
+      url: `http://localhost:${FAKE_APP_PORT}/health`,
+      reuseExistingServer: !isCI,
+      timeout: 30_000,
     },
   ],
 });

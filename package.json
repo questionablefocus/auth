@@ -37,6 +37,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@workos/emulate": "^0.25.0",
+    "jose": "^6.3.1",
     "oxfmt": "^0.85.0",
     "oxlint": "^1.100.0",
     "tailwindcss": "^4.3.5",

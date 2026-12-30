@@ -1,0 +1,78 @@
+import type { User } from "@workos-inc/node";
+import { env, exports } from "cloudflare:workers";
+import { createLocalJWKSet, type JWTPayload, jwtVerify } from "jose";
+
+import { appCallback, type AppSignInLink, appSignInLink, FAKE_APP, press } from "./app-sign-in";
+import { TEST_ORIGIN, TestBrowser } from "./browser";
+import { signIn } from "./sign-in";
+
+/** The fake app's client secret, as vitest.config.ts gives it to the Worker. */
+export const FAKE_APP_SECRET = env.FAKE_APP_CLIENT_SECRET;
+
+/**
+ * Signs `user` in, in a new browser, and continues to the fake app, as far as the app's callback. Returns the code it was sent, the link
+ * it started from (with its PKCE verifier and nonce), and the browser, still signed in.
+ */
+export async function codeForFakeApp(
+  user: User,
+  parameters: Record<string, string | null> = {},
+): Promise<{ code: string; link: AppSignInLink; browser: TestBrowser }> {
+  const browser = new TestBrowser();
+  await signIn(browser, user);
+  const link = await appSignInLink(parameters);
+  const authorizePage = await browser.get(link.url);
+  // A returning account goes straight back to the app; a new one presses Continue first.
+  const toApp = authorizePage.status === 302 ? authorizePage : await press(browser, link.url, "continue");
+  const code = appCallback(toApp).parameters.get("code");
+  if (!code) throw new Error("The fake app's callback got no code");
+  return { code, link, browser };
+}
+
+/** The fake app's token request for `code`, as its server would send it, with any `fields` replaced or (null) removed. */
+export function tokenRequestFields(
+  code: string,
+  link: AppSignInLink,
+  fields: Record<string, string | null> = {},
+): Record<string, string> {
+  const allFields = {
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: FAKE_APP.callback,
+    code_verifier: link.codeVerifier,
+    ...fields,
+  };
+  return Object.fromEntries(Object.entries(allFields).filter((entry): entry is [string, string] => entry[1] !== null));
+}
+
+/** POSTs to /token, authenticating with HTTP Basic as `client` unless it's null. */
+export async function postToToken(
+  fields: Record<string, string>,
+  client: { id: string; secret: string } | null = { id: FAKE_APP.id, secret: FAKE_APP_SECRET },
+): Promise<Response> {
+  const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
+  if (client) {
+    const credentials = `${encodeURIComponent(client.id)}:${encodeURIComponent(client.secret)}`;
+    headers.set("Authorization", `Basic ${btoa(credentials)}`);
+  }
+  return exports.default.fetch(`${TEST_ORIGIN}/token`, { method: "POST", headers, body: new URLSearchParams(fields) });
+}
+
+/**
+ * The ID token's claims, once `jose` (an independent, standard implementation) has checked it as an app would:
+ * signature against the published keys, ES256, issuer, audience, expiry. Throws if any check fails.
+ */
+export async function verifiedIdToken(idToken: string, audience: string = FAKE_APP.id) {
+  const jwks = await (
+    await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)
+  ).json<Parameters<typeof createLocalJWKSet>[0]>();
+  const { payload, protectedHeader } = await jwtVerify<JWTPayload & Record<string, unknown>>(
+    idToken,
+    createLocalJWKSet(jwks),
+    {
+      issuer: TEST_ORIGIN,
+      audience,
+      algorithms: ["ES256"],
+    },
+  );
+  return { claims: payload, header: protectedHeader };
+}

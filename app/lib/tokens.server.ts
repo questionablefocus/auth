@@ -3,8 +3,12 @@ const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 /** A new unguessable token: 256 random bits, base64url without padding (43 characters). */
 export function newToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(TOKEN_BYTES));
-  return btoa(String.fromCharCode(...bytes))
+  return base64Url(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)));
+}
+
+/** Bytes as base64url without padding, as tokens, PKCE and JWTs write them. */
+export function base64Url(bytes: ArrayBuffer | Uint8Array): string {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
@@ -16,11 +20,23 @@ export function isWellFormedToken(value: string | undefined): value is string {
 
 /** How tokens, codes and session IDs are stored: the hex SHA-256 of the value, never the value itself. */
 export async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(await sha256(value)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Compares hashes rather than the tokens, so how long a comparison takes says nothing about the expected token. */
+/**
+ * Compares two secrets (tokens, client secrets, PKCE challenges) in constant time. Comparing their SHA-256 digests
+ * makes the lengths equal, so the time taken says nothing about the expected value.
+ */
 export async function tokensMatch(expected: string, actual: string): Promise<boolean> {
-  return (await sha256Hex(expected)) === (await sha256Hex(actual));
+  const [expectedDigest, actualDigest] = await Promise.all([sha256(expected), sha256(actual)]);
+  const expectedBytes = new Uint8Array(expectedDigest);
+  const actualBytes = new Uint8Array(actualDigest);
+  // Every byte is compared, whatever differs first.
+  let difference = 0;
+  for (const [index, byte] of expectedBytes.entries()) difference |= byte ^ (actualBytes[index] ?? 0);
+  return difference === 0;
+}
+
+async function sha256(value: string): Promise<ArrayBuffer> {
+  return crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
 }
