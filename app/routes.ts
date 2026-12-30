@@ -6,5 +6,6 @@ export default [
   route("sign-out", "routes/sign-out.ts"),
   route("callback/workos", "routes/callback.workos.tsx"),
   route("check-email", "routes/check-email.tsx"),
+  route("authorize", "routes/authorize.tsx"),
   route("api/health", "routes/api.health.ts"),
 ] satisfies RouteConfig;

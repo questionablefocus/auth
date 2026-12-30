@@ -17,7 +17,8 @@ describe("GET /api/health", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     const report = await response.json<HealthReport>();
     expect(report.status).toBe("ok");
-    expect(report.environment).toBe("production");
+    // vitest.config.ts runs the Worker as development, for the fake apps; production sets it in wrangler.jsonc.
+    expect(report.environment).toBe("development");
     expect(report.commit).toMatch(/^([0-9a-f]{40}|dev)$/);
     expect(report.version).toHaveProperty("id");
   });

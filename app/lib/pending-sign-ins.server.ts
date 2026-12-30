@@ -10,10 +10,10 @@ const PENDING_SIGN_IN_LIFETIME_SECONDS = 10 * 60;
 
 export const clearedSignInCookie = clearedHostCookie(SIGN_IN_COOKIE);
 
-/** Common to every step: which provider it's with, and the paused /authorize request it will resume (A3). */
+/** Common to every step: which provider it's with, and the query of the app sign-in it will resume, if any. */
 interface SignInInProgress {
   provider: SignInProvider;
-  authorizeRequest: string | null;
+  appSignInQuery: string | null;
 }
 
 /** On its way to the provider, through WorkOS. */
@@ -38,20 +38,17 @@ interface PendingSignInRow extends SignInInProgress {
 
 /**
  * Records a sign-in on its way to the provider, bound to this browser by the returned __Host-qf_sign_in cookie.
- * `state` and the PKCE `codeVerifier` are for the WorkOS leg.
+ * `state` and the PKCE `codeVerifier` are for the WorkOS leg; `appSignInQuery` is the app sign-in it resumes.
  */
 export async function beginPendingSignIn({
   provider,
   state,
   codeVerifier,
-}: {
-  provider: SignInProvider;
-  state: string;
-  codeVerifier: string;
-}): Promise<string> {
+  appSignInQuery,
+}: SignInAtProvider & { state: string }): Promise<string> {
   return recordPendingSignIn({
     provider,
-    authorizeRequest: null,
+    appSignInQuery,
     stateHash: await sha256Hex(state),
     codeVerifier,
     pendingAuthenticationToken: null,
@@ -78,12 +75,12 @@ export async function takePendingSignIn(request: Request, state: string | null):
   if (!isWellFormedToken(token) || !state) return null;
   const pending = await env.CORE_DB.prepare(
     `DELETE FROM pending_sign_ins WHERE token_hash = ? AND state_hash = ?
-     RETURNING provider, code_verifier AS codeVerifier, authorize_request AS authorizeRequest, expires_at AS expiresAt`,
+     RETURNING provider, code_verifier AS codeVerifier, authorize_request AS appSignInQuery, expires_at AS expiresAt`,
   )
     .bind(await sha256Hex(token), await sha256Hex(state))
     .first<SignInAtProvider & { expiresAt: string }>();
   if (!pending || pending.expiresAt <= new Date().toISOString() || !isSignInProvider(pending.provider)) return null;
-  return { provider: pending.provider, codeVerifier: pending.codeVerifier, authorizeRequest: pending.authorizeRequest };
+  return { provider: pending.provider, codeVerifier: pending.codeVerifier, appSignInQuery: pending.appSignInQuery };
 }
 
 /** This browser's sign-in waiting for an emailed code, if it has one that hasn't expired. */
@@ -92,7 +89,7 @@ export async function findSignInAwaitingEmailCode(request: Request): Promise<Sig
   if (!isWellFormedToken(token)) return null;
   const pending = await env.CORE_DB.prepare(
     `SELECT id, provider, pending_authentication_token AS pendingAuthenticationToken, email,
-            authorize_request AS authorizeRequest
+            authorize_request AS appSignInQuery
      FROM pending_sign_ins WHERE token_hash = ? AND pending_authentication_token IS NOT NULL AND expires_at > ?`,
   )
     .bind(await sha256Hex(token), new Date().toISOString())
@@ -123,7 +120,7 @@ async function recordPendingSignIn(row: PendingSignInRow): Promise<string> {
       row.codeVerifier,
       row.pendingAuthenticationToken,
       row.email,
-      row.authorizeRequest,
+      row.appSignInQuery,
       now.toISOString(),
       expiresAt.toISOString(),
     ),

@@ -7,10 +7,14 @@ export const TEST_ORIGIN = "https://auth.test";
 
 /**
  * One person's browser, talking to the auth service: it keeps the cookies the service sets and sends them back,
- * and doesn't follow redirects, so tests can see where each response sends it.
+ * and doesn't follow redirects, so tests can see where each response sends it. Each browser has its own IP address
+ * (from the documentation range), so rate limits count each person separately, as they do in production.
  */
 export class TestBrowser {
   readonly #cookies = new Map<string, string>();
+
+  /** The browser's IP address, as Cloudflare reports it to the Worker. */
+  constructor(readonly ipAddress = randomDocumentationAddress()) {}
 
   async get(pathOrUrl: string): Promise<Response> {
     return this.#send(pathOrUrl, { method: "GET" });
@@ -32,6 +36,7 @@ export class TestBrowser {
 
   async #send(pathOrUrl: string, init: RequestInit): Promise<Response> {
     const headers = new Headers(init.headers);
+    headers.set("CF-Connecting-IP", this.ipAddress);
     if (this.#cookies.size > 0) {
       headers.set("Cookie", Array.from(this.#cookies, ([name, value]) => `${name}=${value}`).join("; "));
     }
@@ -54,6 +59,12 @@ export class TestBrowser {
       else this.#cookies.set(name, value.join("="));
     }
   }
+}
+
+/** A random IPv6 address in 2001:db8::/32, the range reserved for documentation. */
+function randomDocumentationAddress(): string {
+  const groups = Array.from(crypto.getRandomValues(new Uint16Array(6)), (group) => group.toString(16));
+  return `2001:db8:${groups.join(":")}`;
 }
 
 /** The value of the hidden form field `name` on a page. */

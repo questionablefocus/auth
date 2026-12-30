@@ -6,7 +6,7 @@ import type { SignInProvider } from "~/lib/sign-in-providers";
 import { stepAfterRefusedSignIn } from "~/lib/workos-sign-in.server";
 import { createWorkOSClient } from "~/lib/workos.server";
 
-import type { TestBrowser } from "./browser";
+import { TEST_ORIGIN, type TestBrowser } from "./browser";
 import { seedWorkOSUser } from "./workos-emulator";
 
 /**
@@ -16,10 +16,12 @@ import { seedWorkOSUser } from "./workos-emulator";
  * In production that answer comes from `authenticateWithCode` at /callback/workos. The emulator only gives it to
  * password sign-ins, so this takes the emulator's real answer to one and hands it to the step the callback takes
  * (which records the paused sign-in and sets its cookie). Only the callback's `catch` around the exchange isn't run.
+ * `appSignInUrl` is the /authorize link the sign-in started from, if it started from an app.
  */
 export async function leaveBrowserAtCheckEmail(
   browser: TestBrowser,
   provider: SignInProvider = "microsoft",
+  appSignInUrl?: string,
 ): Promise<{ user: User; code: string }> {
   const workos = createWorkOSClient(env).userManagement;
   const password = crypto.randomUUID();
@@ -33,7 +35,11 @@ export async function leaveBrowserAtCheckEmail(
 
   const step = await stepAfterRefusedSignIn(
     emailVerificationRequired,
-    { provider, codeVerifier: "not used", authorizeRequest: null },
+    {
+      provider,
+      codeVerifier: "not used",
+      appSignInQuery: appSignInUrl ? new URL(appSignInUrl, TEST_ORIGIN).search.slice(1) : null,
+    },
     [],
   );
 

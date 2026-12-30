@@ -3,6 +3,7 @@ import { data } from "react-router";
 import { CsrfField } from "~/components/csrf-field";
 import { SignInProblem } from "~/components/sign-in-problem";
 import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
+import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
 import { SIGN_IN_PROVIDER_NAMES } from "~/lib/sign-in-providers";
 import { finishSignInWithEmailCode, respondToSignInStep, signInAwaitingEmailCode } from "~/lib/workos-sign-in.server";
 
@@ -14,13 +15,14 @@ export function meta(): Route.MetaDescriptors {
 
 export async function loader({ request }: Route.LoaderArgs) {
   const awaiting = await signInAwaitingEmailCode(request);
-  if (!awaiting) return respondToSignInStep({ problem: "expired", cookies: [] });
+  if (!awaiting) return respondToSignInStep({ problem: "expired", cookies: [], appSignInQuery: null });
   const { csrfToken, headers } = csrfTokenForForms(request);
   return data({ ...awaiting, csrfToken }, { headers });
 }
 
 /** Finishes the sign-in with the emailed code, or asks again when the code is wrong or couldn't be checked. */
 export async function action({ request }: Route.ActionArgs) {
+  await requireWithinSignInRateLimit(request, "check-email");
   const form = await request.formData();
   await requireCsrfToken(request, form);
   const step = await finishSignInWithEmailCode(request, String(form.get("code") ?? "").trim());
@@ -34,8 +36,8 @@ const CODE_ERROR_MESSAGES = {
 };
 
 export default function CheckEmail({ loaderData, actionData }: Route.ComponentProps) {
-  if (actionData && "problem" in actionData) return <SignInProblem problem={actionData.problem} />;
-  if ("problem" in loaderData) return <SignInProblem problem={loaderData.problem} />;
+  if (actionData && "problem" in actionData) return <SignInProblem {...actionData} />;
+  if ("problem" in loaderData) return <SignInProblem {...loaderData} />;
   const codeError = actionData && "codeError" in actionData ? CODE_ERROR_MESSAGES[actionData.codeError] : null;
 
   return (

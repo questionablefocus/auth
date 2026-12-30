@@ -1,0 +1,107 @@
+/**
+ * The app registry (PLAN 1.5): every app that may sign people in through this service. Code, not data: apps change
+ * rarely, and a PR is the right review for a new one.
+ */
+
+/** Q1: any account may use an open app; an invite-only app allows only the accounts listed in `app_access`. */
+export type AppAccess = "open" | "invite_only";
+
+/** Where this auth service runs, from `APP_ENVIRONMENT`. Each accepts only its own kind of callback. */
+export type AppEnvironment = "production" | "preview" | "development";
+
+export interface RegisteredApp {
+  /** The OAuth `client_id`, and the ID token's `aud`. */
+  id: string;
+  /** What the app is called on our pages ("Continue to Hiking as …"). */
+  name: string;
+  homeUrl: string;
+  access: AppAccess;
+  callbacks: {
+    /** Exact `https://` URLs only. */
+    production: `https://${string}`[];
+    /** Whole-URL patterns pinned to the app's own preview hosts. */
+    preview: RegExp[];
+    /** Whole-URL patterns on localhost. */
+    development: RegExp[];
+  };
+  /** The Worker secret holding the app's client secret, for /token. */
+  clientSecretName: string;
+}
+
+/** Any port on localhost, for an app running locally (development and tests only). */
+const LOCAL_CALLBACK = /^http:\/\/localhost:\d{1,5}\/auth\/callback$/;
+
+/**
+ * An app's PR previews, `https://pr-<number>-<worker>.questionable-focus.workers.dev` (as hiking's are). Pinned to the
+ * whole host: `*.workers.dev` alone is shared by every Cloudflare account.
+ */
+function previewCallback(workerName: string): RegExp {
+  return new RegExp(`^https://pr-\\d{1,6}-${workerName}\\.questionable-focus\\.workers\\.dev/auth/callback$`);
+}
+
+const APPS: RegisteredApp[] = [
+  {
+    id: "hiking",
+    name: "Hiking",
+    homeUrl: "https://hiking.questionablefocus.com/",
+    access: "open",
+    callbacks: {
+      production: ["https://hiking.questionablefocus.com/auth/callback"],
+      preview: [previewCallback("hiking")],
+      development: [LOCAL_CALLBACK],
+    },
+    clientSecretName: "HIKING_CLIENT_SECRET",
+  },
+  {
+    id: "dailies",
+    name: "Dailies",
+    homeUrl: "https://dailies.questionablefocus.com/",
+    access: "open",
+    callbacks: {
+      production: ["https://dailies.questionablefocus.com/auth/callback"],
+      preview: [previewCallback("dailies")],
+      development: [LOCAL_CALLBACK],
+    },
+    clientSecretName: "DAILIES_CLIENT_SECRET",
+  },
+];
+
+/** Apps the tests sign in to. Registered in development only, so no other environment knows them. */
+const DEVELOPMENT_ONLY_APPS: RegisteredApp[] = [
+  {
+    id: "fake-app",
+    name: "Fake App",
+    homeUrl: "http://localhost/",
+    access: "open",
+    callbacks: { production: [], preview: [], development: [LOCAL_CALLBACK] },
+    clientSecretName: "FAKE_APP_CLIENT_SECRET",
+  },
+  {
+    id: "fake-invite-only-app",
+    name: "Fake Invite-only App",
+    homeUrl: "http://localhost/",
+    access: "invite_only",
+    callbacks: { production: [], preview: [], development: [LOCAL_CALLBACK] },
+    clientSecretName: "FAKE_APP_CLIENT_SECRET",
+  },
+];
+
+/** Anything but "preview" or "development" is production, so a missing or mistyped setting fails closed. */
+export function appEnvironmentFrom(setting: string | undefined): AppEnvironment {
+  return setting === "preview" || setting === "development" ? setting : "production";
+}
+
+export function findApp(clientId: string, environment: AppEnvironment): RegisteredApp | undefined {
+  const apps = environment === "development" ? [...APPS, ...DEVELOPMENT_ONLY_APPS] : APPS;
+  return apps.find((app) => app.id === clientId);
+}
+
+/**
+ * Whether `redirectUri` is one of the app's callbacks in this environment: exactly, or matching the whole pattern (and a
+ * URL we can redirect to, which a pattern alone doesn't promise: localhost:99999 isn't one).
+ */
+export function isRegisteredCallback(app: RegisteredApp, redirectUri: string, environment: AppEnvironment): boolean {
+  if (!URL.canParse(redirectUri)) return false;
+  if (environment === "production") return app.callbacks.production.some((callback) => callback === redirectUri);
+  return app.callbacks[environment].some((pattern) => pattern.test(redirectUri));
+}

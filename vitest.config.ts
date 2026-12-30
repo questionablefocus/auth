@@ -18,6 +18,8 @@ export default defineConfig({
       remoteBindings: false,
       miniflare: {
         bindings: {
+          // The development app registry, with the fake apps the tests sign in to. Tests of production switch it.
+          APP_ENVIRONMENT: "development",
           CORE_DB_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, "migrations/core")),
           // Set here so a local .dev.vars (copied into the build) never points tests at real WorkOS.
           WORKOS_API_KEY: "sk_test_default",

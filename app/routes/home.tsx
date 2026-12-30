@@ -1,5 +1,6 @@
 import { data, Link } from "react-router";
 
+import { AccountSummary } from "~/components/account-summary";
 import { CsrfField } from "~/components/csrf-field";
 import { csrfTokenForForms } from "~/lib/csrf.server";
 import { type SignedInAccount, signedInAccount } from "~/lib/sessions.server";
@@ -30,19 +31,7 @@ function AccountPage({ account, csrfToken }: { account: SignedInAccount; csrfTok
       <h1 id="account" className="text-2xl font-semibold">
         Your account
       </h1>
-      <div className="mt-6 flex items-center gap-4">
-        <AccountPicture account={account} />
-        <dl className="min-w-0">
-          {account.name && (
-            <>
-              <dt className="sr-only">Name</dt>
-              <dd className="truncate text-lg font-medium">{account.name}</dd>
-            </>
-          )}
-          <dt className="sr-only">Email</dt>
-          <dd className="truncate text-stone-700">{account.email}</dd>
-        </dl>
-      </div>
+      <AccountSummary account={account} />
       <form method="post" action="/sign-out" className="mt-8">
         <CsrfField token={csrfToken} />
         <button
@@ -53,28 +42,6 @@ function AccountPage({ account, csrfToken }: { account: SignedInAccount; csrfTok
         </button>
       </form>
     </section>
-  );
-}
-
-function AccountPicture({ account }: { account: SignedInAccount }) {
-  if (account.pictureUrl) {
-    return (
-      <img
-        src={account.pictureUrl}
-        alt=""
-        referrerPolicy="no-referrer"
-        className="size-16 shrink-0 rounded-full bg-stone-200 object-cover"
-      />
-    );
-  }
-  const initial = (account.name ?? account.email).charAt(0).toUpperCase();
-  return (
-    <span
-      aria-hidden="true"
-      className="flex size-16 shrink-0 items-center justify-center rounded-full bg-stone-200 text-2xl font-semibold text-stone-700"
-    >
-      {initial}
-    </span>
   );
 }
 

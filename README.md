@@ -12,11 +12,13 @@ Built:
 - An account page at `/` (name, email, picture, sign out) for signed-in people, and a short explanation with a link to sign in for everyone else. Kept out of search results for now
 - Friendly pages when a sign-in doesn't finish: cancelled, the provider's error, an expired or mismatched sign-in, WorkOS unavailable. In production, until WorkOS production is set up (PLAN A5), sign-in says it isn't available yet
 - A rare "Confirm this is your email" step (`/check-email`) for when WorkOS can't confirm a person owns their inbox, for example the first time they sign in with a second provider: they enter the code WorkOS emailed them, once, to finish signing in
+- The first half of signing in to an app (OIDC-shaped authorization code + PKCE): `/authorize` checks the app and its callback against the app registry, sends a signed-out person through sign-in and back, checks the account may use the app, asks "Continue to <app> as …" the first time an account uses an app (silent after, with "Not you?" to switch account), and returns to the app's callback with a one-time code
+- Rate limits on the sign-in endpoints a browser calls
 - `GET /api/health`, reporting the environment, the deployed commit and the Worker version
 
 Planned:
 
-- Sign in to any registered app and return to the page you left (OIDC-shaped authorization code + PKCE)
+- The second half of signing in to an app: `/token` exchanging the code for a signed ID token, JWKS and OpenID discovery
 - Staying signed in, signing out of one app or everywhere
 - A shared client and integration guide for apps
 - Later: a "your apps" dashboard, account settings, billing
@@ -30,8 +32,10 @@ Code layout: `app/` is the React Router app (routes in `app/routes.ts`, server-o
 | Endpoint | Returns |
 |---|---|
 | `GET /` | The account page when signed in, otherwise a short explanation and a link to `/sign-in` |
-| `GET /sign-in` | The sign-in page: "Continue with Google" and "Continue with Microsoft". Sends a signed-in person to `/` |
-| `POST /sign-in` | Starts a sign-in with the chosen `provider` and redirects to it through WorkOS. "Sign-in isn't available yet" (503) while `WORKOS_API_KEY` is unset |
+| `GET /sign-in` | The sign-in page: "Continue with Google" and "Continue with Microsoft". Sends a signed-in person to `/`. With an app sign-in's parameters (from `/authorize`), it says which app, and a signed-in person goes back to `/authorize` |
+| `POST /sign-in` | Starts a sign-in with the chosen `provider`, carrying any app sign-in in the URL, and redirects to it through WorkOS. "Sign-in isn't available yet" (503) while `WORKOS_API_KEY` is unset |
+| `GET /authorize` | An app's sign-in link: `client_id`, `redirect_uri`, `response_type=code`, `state`, `code_challenge`, `code_challenge_method=S256`, optional `nonce` and `scope` (`openid email profile`). An unknown app or callback gets "This sign-in link isn't right" (400) and is never redirected; other problems go back to the callback as an OAuth `error` with the `state`. Signed out: to `/sign-in` with the request. Signed in: "You don't have access to <app>" (403) for an invite-only app that doesn't list the account, "Continue to <app> as …" the first time, otherwise straight back to the callback with `code` and `state` |
+| `POST /authorize` | The Continue page's buttons, posted to the same URL: `intent=continue` records the app's use and redirects to the callback with a code; `intent=not-you` signs out and goes back to `/sign-in` with the same request |
 | `GET /callback/workos` | Where WorkOS sends the person back. Starts a session and redirects to `/`, or explains what went wrong |
 | `GET /check-email` | The code entry page, when a sign-in is waiting for an emailed code. Otherwise "This sign-in has expired" |
 | `POST /check-email` | Finishes the sign-in with the `code`: redirects to `/`, asks again if the code is wrong, or says to start again if it has expired |
@@ -50,7 +54,11 @@ The SDK's `workerd` export uses `fetch` and Web Crypto and imports no `node:` mo
 
 **Signing in.** The sign-in page's buttons POST to `/sign-in`, which records a `pending_sign_ins` row (hashed state, PKCE verifier, 10-minute expiry), sets the `__Host-qf_sign_in` cookie that finds it, and redirects to WorkOS's authorization URL for the provider. `/callback/workos` takes the row named by the cookie (once: it's deleted), checks the state, exchanges the code with the verifier, finds the account by WorkOS user ID (or creates it), updates its email, name and picture, and starts a new session in `__Host-qf_session` (400 days). Rarely, WorkOS answers `email_verification_required` instead (for example, the first time someone who signed up with Google signs in with Microsoft), the callback pauses the sign-in in a new `pending_sign_ins` row holding WorkOS's pending token, found by a new `__Host-qf_sign_in` cookie, and sends the person to `/check-email` to enter the code WorkOS emailed them. Sign-out revokes the session and, in the background, the WorkOS session it started.
 
-**Data.** One D1 database, bound as `CORE_DB`: `auth-core` in production and `auth-preview-core` for PR previews (declared in `wrangler.jsonc`'s `previews` block, ready for when previews are set up). Tables: `accounts`, `pending_sign_ins` and `sessions` (PLAN 1.5). IDs are ULIDs, times ISO 8601 UTC strings, and session tokens, sign-in tokens and states are stored as SHA-256 hashes.
+**Signing in to an app.** The app registry (`app/apps.ts`) is code: each app's ID (the OAuth `client_id`), name, home URL, access (`open` or `invite_only`), callbacks per environment and the name of the secret holding its client secret. `APP_ENVIRONMENT` picks the environment: production accepts only exact `https://` callbacks, previews only the app's own `https://pr-<number>-<app>.questionable-focus.workers.dev/auth/callback`, and development (local runs and the tests) only `http://localhost:<port>/auth/callback`; anything but `preview` or `development` counts as production. Registered: `hiking` and `dailies`, plus `fake-app` and `fake-invite-only-app` in development only. `/authorize` checks the app and callback before anything else, so it never redirects anywhere unregistered. A signed-out person's request rides in the sign-in page's URL and then in their `pending_sign_ins` row, and the finished sign-in goes back to `/authorize` with it. Continuing records the app in `app_usage` and issues a one-time code (stored hashed, 60 seconds) in `authorization_codes`.
+
+**Data.** One D1 database, bound as `CORE_DB`: `auth-core` in production and `auth-preview-core` for PR previews (declared in `wrangler.jsonc`'s `previews` block, ready for when previews are set up). Tables: `accounts`, `pending_sign_ins`, `sessions`, `app_usage`, `app_access` and `authorization_codes` (PLAN 1.5). IDs are ULIDs, times ISO 8601 UTC strings, and session tokens, sign-in tokens, states and authorization codes are stored as SHA-256 hashes.
+
+**Rate limits.** The `SIGN_IN_REQUESTS` binding ([Workers Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)) allows 60 requests a minute from one sender (an IPv4 address, or an IPv6 /64) to each of `POST /sign-in`, `/authorize`, `/callback/workos` and `POST /check-email`, then answers 429.
 
 **Security headers.** `workers/app.ts` adds `Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` to every response the Worker gives (static assets are served before it). Every cookie is `__Host-` prefixed, `HttpOnly`, `Secure` and `SameSite=Lax`. Every POST form carries a CSRF token, checked against the `__Host-qf_csrf` cookie.
 
@@ -58,7 +66,7 @@ Server code reads bindings with `import { env } from "cloudflare:workers"`. `pnp
 
 ## Integration
 
-Nothing integrates yet. Apps will sign in through the OIDC-shaped endpoints in [PLAN.md](PLAN.md) 1.2, from A3.
+Nothing integrates yet. Apps sign in through the OIDC-shaped endpoints in [PLAN.md](PLAN.md) 1.2: `/authorize` is live, and `/token` (exchanging the code for an ID token) comes with A3b. To add an app, register it in `app/apps.ts`.
 
 ## Development
 
@@ -97,6 +105,7 @@ Staging is the real WorkOS, with Google's and Microsoft's sign-in pages. Set `.d
 ```
 WORKOS_API_KEY=<the staging API key, from the WorkOS dashboard>
 WORKOS_CLIENT_ID=client_01JPJHZN8G9VCX2DJA6ETB34ZM
+APP_ENVIRONMENT=development
 ```
 
 Leave out `WORKOS_API_URL`, or leave it empty. Staging accepts the redirect `http://localhost:5173/callback/workos`, so run `pnpm dev` on its default port.
@@ -107,6 +116,7 @@ Leave out `WORKOS_API_URL`, or leave it empty. Staging accepts the redirect `htt
 - **Production without WorkOS, and WorkOS failures** (`test/sign-in-without-workos.test.ts`) change the Worker's `env` for that file, as hiking's tests do: no API key, a key the emulator refuses, and an address nothing listens on. Miniflare logs that last one as "Network connection lost"; the Worker handles it.
 - **"Check your email"** (`test/check-email.test.ts`): the emulator only asks for an emailed code on password sign-ins, so the tests take its real `email_verification_required` from a password sign-in and hand it to the step the callback takes when the code exchange fails (`test/support/email-verification.ts`).
 - Each test file gets its own local D1, migrated before it runs (`test/support/apply-migrations.ts`).
+- **Apps.** The tests run the Worker as `development` (`APP_ENVIRONMENT` in `vitest.config.ts`; Playwright gets it from `.dev.vars.example`), so the registry has the fake apps and accepts localhost callbacks. `test/support/app-sign-in.ts` makes `/authorize` links as the fake app would. `test/app-registry.test.ts` switches `APP_ENVIRONMENT` to check what production and previews accept. Each `TestBrowser` sends its own IP address, so rate limits count each test's browser separately.
 - **Playwright** starts the emulator with `--interactive`, so the provider step is a sign-in page that tests fill in, and points the app at it rather than at a developer's `.dev.vars` (unless Playwright reuses a server already running on its port). The emulator's page only signs in users it holds, so a sign-up test first adds the person to the emulator (`e2e/support/workos-emulator.ts`), as Google would know them.
 
 ### Deploys

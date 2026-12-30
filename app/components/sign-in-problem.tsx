@@ -37,7 +37,8 @@ const PROBLEM_COPY: Record<Problem, { title: string; explanation: string; canRet
   },
 };
 
-export function SignInProblem({ problem }: { problem: Problem }) {
+/** `retryUrl` is where "Try again" goes: signing in again, for the same app if the sign-in started from one. */
+export function SignInProblem({ problem, retryUrl }: { problem: Problem; retryUrl: string }) {
   const { title, explanation, canRetry } = PROBLEM_COPY[problem];
   return (
     <section aria-labelledby="sign-in-problem" className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
@@ -47,7 +48,7 @@ export function SignInProblem({ problem }: { problem: Problem }) {
       <p className="mt-2 text-stone-700">{explanation}</p>
       {canRetry && (
         <Link
-          to="/sign-in"
+          to={retryUrl}
           className="mt-6 inline-flex h-11 items-center rounded-lg bg-stone-900 px-5 font-medium text-white hover:bg-stone-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
         >
           Try again
