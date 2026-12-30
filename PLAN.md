@@ -162,12 +162,7 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 
 ## Part 3: Open questions
 
-Q1–Q4 are answered (see the decisions log).
-
-**Q5. How long do people stay signed in?**
-*Recommendation:* 400 days on the auth service (browser cookie maximum) and 30 days rolling per app, checked with the auth service at least every 15 minutes.
-
-**Q6. PR previews.** Previews run on `*.workers.dev` and can't share cookies with production. *Recommendation:* the auth service's own previews use WorkOS staging; app previews (hiking/dailies) sign in against a preview auth deployment, allowed by a callback pattern pinned to that app's preview hosts (see 1.5), with its own secrets and signing key.
+None right now: Q1–Q6 are answered (see the decisions log).
 
 ---
 
@@ -186,3 +181,5 @@ Q1–Q4 are answered (see the decisions log).
 | Q3 | **No roles at launch.** Hiking's `/admin` stays on Cloudflare Access. When roles are needed: per-app roles in our own D1, carried in the ID token, not WorkOS RBAC (organisation-based). | 2026-12-30 |
 | Q4 | **One tap the first time an account uses an app** ("Continue to Dailies as Marcus", with "Not you?"), silent after that. | 2026-12-30 |
 | — | **Design review fixes** (thermo-nuclear review of this plan): sign-ins bound to the browser (`pending_sign_ins`), a "Check your email" step for WorkOS email verification, accounts matched by WorkOS user ID only, per-environment callback allowlists, "Not you?" after app sign-out, ≤15-minute app session checks, atomic code redemption, `frame-ancestors 'none'`. | 2026-12-30 |
+| Q5 | **Signed in for 400 days on the auth service** (the browser cookie maximum) **and 30 days rolling per app**, with apps checking back with the auth service at least every 15 minutes. | 2026-12-30 |
+| Q6 | **Previews:** the auth service's own PR previews use WorkOS staging. App previews (hiking, dailies) sign in against a preview auth deployment that accepts only callback hosts pinned to that app's previews, with its own secrets and signing key. | 2026-12-30 |
