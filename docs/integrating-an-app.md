@@ -1,0 +1,240 @@
+# Integrating an app
+
+How a Questionable Focus app (React Router v8 on Workers, like hiking and dailies) signs people in through `auth.questionablefocus.com` with the shared client, `@questionablefocus/auth-client` (`packages/client` in this repo). The client does the whole app side of [PLAN.md](../PLAN.md) 1.6: PKCE, `state` and `nonce`, the code exchange, ID token checks, the app's session, refreshing it at least every 15 minutes, and signing out.
+
+The steps:
+
+1. [Register the app](#1-register-the-app) here, in `app/apps.ts`.
+2. [Give it a client secret](#2-give-it-a-client-secret), on both Workers.
+3. [Install the client](#3-install-the-client) at a tag.
+4. [Add three routes](#4-add-three-routes): `/auth/sign-in`, `/auth/callback` and `/auth/sign-out`.
+5. [Read the session](#5-read-the-session) in loaders.
+
+Then: [local development](#local-development), [previews](#previews), [releasing and upgrading the client](#releasing-and-upgrading-the-client), and the [rules for app authors](#rules-for-app-authors).
+
+## 1. Register the app
+
+Add the app to `APPS` in `app/apps.ts`, in a PR to this repo. Hiking and dailies are registered already. Each app has:
+
+- `id`: its `client_id`, also the ID token's `aud` and the client's `clientId`.
+- `name`: what our pages call it ("Continue to Dailies as …").
+- `callbacks` per environment: production is the exact `https://<app>/auth/callback`; previews a pattern pinned to the app's own preview hosts (`previewUrl("<worker>", "/auth/callback")`); development `LOCAL_CALLBACK` (any localhost port).
+- `postLogoutRedirects` per environment, the same way: the app's home page, `/`. That's where "Sign out of all apps" comes back to.
+- `clientSecretName`: `<APP>_CLIENT_SECRET`, added to `ClientSecretName`.
+
+The auth service never redirects anywhere that isn't registered exactly, so a callback path other than `/auth/callback` needs registering too (and `callbackPath` in the client).
+
+## 2. Give it a client secret
+
+One random secret, set as a Worker secret on **both** Workers under the same name, `<APP>_CLIENT_SECRET`. Generate it where it's used, never paste it into chat, an issue or a PR, and don't keep a copy:
+
+```sh
+secret=$(openssl rand -hex 32)
+(cd ~/questionable-focus/auth && printf %s "$secret" | pnpm exec wrangler secret put DAILIES_CLIENT_SECRET)
+(cd ~/questionable-focus/dailies && printf %s "$secret" | pnpm exec wrangler secret put DAILIES_CLIENT_SECRET)
+unset secret
+```
+
+To rotate it, do the same again: sign-ins and refreshes fail between the two `secret put`s, and the app's cookies are encrypted with a key derived from it (unless you give the client a separate `sessionSecret`), so everyone is signed out of the app once. Signing back in is silent while they're signed in to the auth service.
+
+The app also needs the auth service's origin. It isn't secret, so it goes in `vars` in the app's `wrangler.jsonc`:
+
+```jsonc
+"vars": { "AUTH_ISSUER": "https://auth.questionablefocus.com" }
+```
+
+## 3. Install the client
+
+Apps install the client straight from this repo, at a release tag, with no build step:
+
+```sh
+pnpm add "github:questionablefocus/auth#client-v0.1.0&path:packages/client"
+```
+
+which adds `"@questionablefocus/auth-client": "github:questionablefocus/auth#client-v0.1.0&path:packages/client"` to `dependencies`. pnpm downloads the tag's tarball, takes `packages/client` from it (its committed `dist/`: plain ESM JavaScript and `.d.ts` files) and installs its one dependency, [`oauth4webapi`](https://github.com/panva/oauth4webapi), from npm. No install scripts run, so `onlyBuiltDependencies` needs nothing new. It works in the Worker build, `tsc -b` and Vitest in workerd, and in Node (for Playwright).
+
+Make one client per isolate, from the Worker's env:
+
+```ts
+// app/lib/auth.server.ts
+import { type AuthClient, createAuthClient } from "@questionablefocus/auth-client";
+import { env } from "cloudflare:workers";
+
+let auth: AuthClient | undefined;
+
+/** The app's auth client, or null where sign-in isn't set up (such as previews: see the guide). */
+export function authClient(): AuthClient | null {
+  if (!env.AUTH_ISSUER || !env.DAILIES_CLIENT_SECRET) return null;
+  auth ??= createAuthClient({
+    issuer: env.AUTH_ISSUER,
+    clientId: "dailies",
+    clientSecret: env.DAILIES_CLIENT_SECRET,
+  });
+  return auth;
+}
+```
+
+The options:
+
+| Option | Default | |
+|---|---|---|
+| `issuer` | | The auth service's origin |
+| `clientId` | | The app's `id` in `app/apps.ts` |
+| `clientSecret` | | `<APP>_CLIENT_SECRET`, at least 32 characters |
+| `callbackPath` | `/auth/callback` | Must be registered |
+| `sessionSecret` | Derived from `clientSecret` | Encrypts the app's cookies, if you'd rather rotate it separately (at least 32 characters) |
+| `sessionCookieName` | `__Host-<clientId>_session` | The sign-in cookie adds `_sign_in` |
+| `refreshAfterSeconds` | 900 | How long a session is trusted before it's checked with the auth service. At most 900 (15 minutes), as the auth service asks |
+| `fetch` | The global `fetch` | How requests reach the auth service, for tests |
+
+The callback URL and the home page that "Sign out of all apps" comes back to are worked out from each request's origin, so the same code works on localhost, previews and production.
+
+## 4. Add three routes
+
+```ts
+// app/routes.ts
+route("auth/sign-in", "routes/auth.sign-in.ts"),
+route("auth/callback", "routes/auth.callback.tsx"),
+route("auth/sign-out", "routes/auth.sign-out.ts"),
+```
+
+**`/auth/sign-in`** sends the person to the auth service. Link to it with the page to come back to, `/auth/sign-in?return_to=<path>`, or pass `{ returnTo }`. Anything but a path on the app itself (an absolute URL, `//…`, `/\…`) comes back to `/` instead.
+
+```ts
+// app/routes/auth.sign-in.ts
+export async function loader({ request }: Route.LoaderArgs) {
+  const auth = authClient();
+  if (!auth) throw new Response("Sign-in isn't available here", { status: 503 });
+  return auth.signIn(request);
+}
+```
+
+**`/auth/callback`** finishes it: it checks `state` against the browser's sign-in cookie, exchanges the code (with the PKCE verifier and the client secret), verifies the ID token (its ES256 signature against the auth service's published keys, `iss`, `aud`, `exp` and `nonce`), starts the session and redirects to the page the sign-in started from. A sign-in that can't finish throws a `SignInError`, whose `problem` is `expired` (it took over 10 minutes, its code was used, or it started in another browser), `mismatched` (the callback isn't this browser's sign-in) or `refused` (the auth service answered with an OAuth error). Show a page saying so, with a link to try again. Other errors (the auth service unreachable) reach the error boundary.
+
+```tsx
+// app/routes/auth.callback.tsx
+import { SignInError } from "@questionablefocus/auth-client";
+
+export async function loader({ request }: Route.LoaderArgs) {
+  try {
+    return await authClient()!.handleCallback(request);
+  } catch (error) {
+    if (error instanceof SignInError) return { problem: error.problem };
+    throw error;
+  }
+}
+
+export default function SignInFailed() {
+  return (
+    <p>
+      That sign-in didn't finish. <a href="/auth/sign-in">Try again</a>
+    </p>
+  );
+}
+```
+
+**`/auth/sign-out`** signs out of this app only, from a POST (a form with a "Sign out" button). It revokes the session at the auth service's `/revoke`, clears the cookie and redirects to `redirectTo` (a path on the app). Cross-site POSTs are refused. The auth service then asks "Continue as … / Not you?" at the next sign-in from that browser, so the next person on a shared device isn't signed in as the last one. If the auth service can't be reached, the cookie is cleared anyway.
+
+```ts
+// app/routes/auth.sign-out.ts
+export async function action({ request }: Route.ActionArgs) {
+  return authClient()!.signOut(request, { redirectTo: "/signed-out" });
+}
+```
+
+The signed-out page should offer "Sign out of all Questionable Focus apps", a link to `auth.signOutOfAllAppsUrl(request)`: the auth service's `/sign-out?client_id=<app>&post_logout_redirect_uri=<the app's home page>`, which asks first and then comes back.
+
+## 5. Read the session
+
+`auth.getSession(request)` returns `{ session, headers }`. `session` is `{ accountId, email, emailVerified, name, picture }` or null (`name` and `picture` may be null). `headers` holds any `Set-Cookie` the response **must** carry.
+
+Once the session is older than 15 minutes (`refreshAfterSeconds`), `getSession` checks it with the auth service by refreshing it, and the auth service replaces the refresh token. The new token is only in `headers`: a response that drops them leaves the browser with the old one, which the auth service treats as reuse once it's 30 seconds old, signing the person out of the app. So set the headers on every response, which one root middleware does for the whole app:
+
+```ts
+// app/lib/session-context.ts
+import type { Session } from "@questionablefocus/auth-client";
+import { createContext } from "react-router";
+
+export const sessionContext = createContext<Session | null>(null);
+```
+
+```ts
+// app/root.tsx
+export const middleware: Route.MiddlewareFunction[] = [
+  async ({ request, context }, next) => {
+    const check = await authClient()?.getSession(request);
+    context.set(sessionContext, check?.session ?? null);
+    const response = await next();
+    for (const setCookie of check?.headers.getSetCookie() ?? []) response.headers.append("Set-Cookie", setCookie);
+    return response;
+  },
+];
+```
+
+```ts
+// any loader or action
+const session = context.get(sessionContext);
+if (!session) return { signedIn: false };
+const plans = await plansFor(session.accountId);
+```
+
+What `getSession` does:
+
+- **Within 15 minutes of the last check**, it trusts the session in the cookie, with no request to the auth service.
+- **After that**, it refreshes. The auth service checks the account still exists, the person hasn't signed out of all apps or switched account ("Not you?"), and the app still lets them in. If so, the session goes on, with a new cookie. If not (`invalid_grant`), the person is signed out of the app: `session` is null and the cookie is cleared. So "Sign out of all apps" reaches the app within 15 minutes.
+- **If the auth service can't be reached** (or answers anything else), it neither trusts nor ends the session: `session` is null for this request, the cookie stays, and the next request tries again. The failure is logged.
+- **A cookie it can't open** (tampered with, or sealed with an old secret) is cleared.
+
+Two requests refreshing at once are fine: the auth service gives both the same new refresh token for 30 seconds.
+
+### Where the session lives
+
+In an encrypted `__Host-` cookie (AES-GCM, under a key derived from the client secret), not in the app's database. It holds the account ID, email, name, picture, the refresh token and when the session was last checked, so reading the session costs no database query and the app needs no new table. The cookie lasts 30 days from the last check, like the auth service's app session. What it gives up:
+
+- The app can't list or end sessions itself. It doesn't need to: the auth service does, and its decisions reach the app at the next check.
+- A refresh whose response never reaches the browser (a dropped connection) leaves it with a retired token, and the next check, more than 30 seconds later, signs the person out of the app. Signing back in is one tap at most. Storing the session server-side would avoid that, at the cost of a table and a query on every request. It's not worth it yet.
+
+Keep the cookie small: don't add to it.
+
+### Hiking's page cache
+
+Hiking keeps rendered pages in the edge cache for everyone (`workers/page-cache.ts`). A page that shows who's signed in must never be cached, so requests carrying the session cookie (`__Host-hiking_session`) must skip the cache, not just responses with `Set-Cookie`: within 15 minutes of a check, a signed-in page sets no cookie.
+
+## Local development
+
+`.dev.vars` sets `AUTH_ISSUER` and `<APP>_CLIENT_SECRET` (and the auth Worker's `.dev.vars` the same secret). Run the auth service locally with the WorkOS emulator:
+
+1. In this repo: `cp .dev.vars.example .dev.vars`, add `DAILIES_CLIENT_SECRET=<any value of 32 or more characters>`, then `pnpm db:migrate:local`, `pnpm dev:workos` in one terminal and `pnpm dev` (port 5173) in another.
+2. In the app: `AUTH_ISSUER=http://localhost:5173` and the same `DAILIES_CLIENT_SECRET` in `.dev.vars`, then `pnpm dev`.
+
+The development registry accepts the app's callback on any localhost port. The client allows an `http://localhost` issuer, and only that: anywhere else it must be `https`. `__Host-` cookies need a secure context, which Chrome and Firefox count `http://localhost` as; Safari doesn't, so sign in locally with Chrome or Firefox.
+
+## Previews
+
+App previews can't sign in yet: PLAN Q6's preview auth deployment, which would accept callbacks pinned to each app's preview hosts, isn't set up. Until it is, leave `AUTH_ISSUER` and the client secret unset on previews, so `authClient()` returns null: show sign-in as unavailable there, and everything else as for a signed-out person.
+
+## Releasing and upgrading the client
+
+The client is released by tagging this repo `client-v<semver>` once the change is merged to `main`:
+
+1. In the PR, bump `version` in `packages/client/package.json` and rebuild (`pnpm client:build`, which `pnpm typecheck` runs): `packages/client/dist` is committed, and CI fails if it doesn't match the source. Note what changed for apps in the PR.
+2. After merging, tag the merge commit and push the tag:
+
+   ```sh
+   git tag client-v0.2.0 origin/main && git push origin client-v0.2.0
+   ```
+
+Tags are never moved or reused: apps' lockfiles pin the commit a tag pointed to. Semver: a patch for fixes, a minor for anything new and compatible, a major (or, before 1.0, a minor) for anything an app must change.
+
+An app upgrades by changing the tag in its `package.json` and running `pnpm install` (or `pnpm add "github:questionablefocus/auth#client-v0.2.0&path:packages/client"`). Dependabot doesn't follow Git tags for a dependency like this one (it can't see tags of a subdirectory package), so nothing will prompt the upgrade: check the client's tags (`git ls-remote --tags https://github.com/questionablefocus/auth 'client-v*'`) when touching sign-in, and upgrade apps by hand when a release matters to them. The client's own dependency, `oauth4webapi`, is a caret range, so apps get its fixes from their own lockfile updates.
+
+## Rules for app authors
+
+- **Key the app's data on `session.accountId` only**, never on `email`. The account ID is the same in every Questionable Focus app and never reused; an email address can change, and two accounts can have held the same one. `emailVerified` says whether the provider confirmed the address.
+- **Set `getSession`'s `headers` on every response**, or refreshed sessions are lost (see [Read the session](#5-read-the-session)).
+- **Never cache a page for one person as everyone's.** Signed-in pages are per person.
+- **Only sign out from a POST**, with `auth.signOut`, from the app's own pages.
+- **Send people back to paths on the app only.** The client already refuses anything else as `returnTo` and `redirectTo`; don't build redirects around it.
+- **Keep the client secret secret**: a Worker secret only, never in the repo, `vars`, logs, chat or issues. Don't log tokens or cookies.
+- **Use `__Host-` cookies** (the client insists on it for its own), and don't give its cookies a `Domain`: each app's session belongs to that app alone.
+- **Talk to the auth service only**, through the client. Apps never talk to WorkOS.
