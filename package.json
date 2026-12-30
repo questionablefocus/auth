@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "react-router dev",
+    "dev:workos": "workos-emulate --interactive --seed workos-emulate.config.yaml",
     "build": "react-router build",
     "preview": "pnpm build && vite preview",
     "typegen": "wrangler types && react-router typegen",
@@ -17,6 +18,7 @@
     "deploy:production": "pnpm build && wrangler deploy --tag \"$(git rev-parse --short HEAD)\""
   },
   "dependencies": {
+    "@workos-inc/node": "^12.6.0",
     "isbot": "^5.2.11",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -31,6 +33,7 @@
     "@types/node": "^24.19.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "@workos/emulate": "^0.25.0",
     "oxfmt": "^0.85.0",
     "oxlint": "^1.100.0",
     "tailwindcss": "^4.3.5",

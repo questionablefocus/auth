@@ -72,6 +72,7 @@ jobs:
               - *app
               - e2e/**
               - playwright.config.ts
+              - workos-emulate.config.yaml
       - id: production-commit
         name: Find the commit production runs
         if: github.event_name == 'push'
@@ -100,6 +101,7 @@ jobs:
               - "!e2e/**"
               - "!vitest.config.ts"
               - "!playwright.config.ts"
+              - "!workos-emulate.config.yaml"
               - "!.github/dependabot.yml"
             playwright-version:
               - pnpm-lock.yaml
