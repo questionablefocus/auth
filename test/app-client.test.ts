@@ -1,4 +1,4 @@
-import { addSessionCookies, type AuthClient, type SignOutOptions } from "@questionablefocus/auth-client";
+import { addSessionCookies, type AuthClient } from "@questionablefocus/auth-client";
 import { carriesSessionCookie, sessionCookieName } from "@questionablefocus/auth-client/cookies";
 import type { User } from "@workos-inc/node";
 import { exports } from "cloudflare:workers";
@@ -131,10 +131,10 @@ describe("the shared app client, signing in through the auth service", () => {
       expect((await auth.getSession(app.request("/"))).session).toBeNull();
     });
 
-    describe.each<[string, SignOutOptions]>([
-      ["of the app", {}],
-      ["everywhere", { everywhere: true }],
-    ])("%s", (_signingOut, options) => {
+    describe.each<[string, (auth: AuthClient, request: Request) => Promise<Response>]>([
+      ["of the app", async (auth, request) => auth.signOut(request)],
+      ["of all apps", async (auth, request) => auth.signOutOfAllApps(request)],
+    ])("%s", (_signingOut, signOutWith) => {
       it.each([
         ["a GET", { method: "GET" }],
         ["a cross-site POST", { method: "POST", headers: { "Sec-Fetch-Site": "cross-site" } }],
@@ -143,7 +143,7 @@ describe("the shared app client, signing in through the auth service", () => {
         const auth = fakeAppAuth();
         const { app } = await signedInToTheApp(auth, await seedPerson());
 
-        const signOut = await auth.signOut(app.request("/auth/sign-out", init), options);
+        const signOut = await signOutWith(auth, app.request("/auth/sign-out", init));
 
         expect(signOut.status).toBe(403);
         expect(signOut.headers.getSetCookie()).toEqual([]);
@@ -152,14 +152,14 @@ describe("the shared app client, signing in through the auth service", () => {
     });
   });
 
-  describe("signing out everywhere", () => {
+  describe("signing out of all apps", () => {
     it("signs out of the app at once, then of every app at the auth service, and comes back to the app's home page", async () => {
       const auth = fakeAppAuth({ refreshAfterSeconds: 0.001 });
       const { app, browser } = await signedInToTheApp(auth, await seedPerson());
       const signedInCookie = app.cookies.get(SESSION_COOKIE) ?? "";
 
       const signOut = app.accept(
-        await auth.signOut(app.request("/auth/sign-out", { method: "POST" }), { everywhere: true }),
+        await auth.signOutOfAllApps(app.request("/auth/sign-out-of-all-apps", { method: "POST" })),
       );
       const signOutOfAllApps = requireRedirect(signOut);
       const confirm = await browser.get(signOutOfAllApps);
@@ -182,9 +182,9 @@ describe("the shared app client, signing in through the auth service", () => {
     });
 
     it("still goes on to sign out of every app when the app's own session has already ended", async () => {
-      const signOut = await fakeAppAuth().signOut(new FakeAppBrowser().request("/signed-out", { method: "POST" }), {
-        everywhere: true,
-      });
+      const signOut = await fakeAppAuth().signOutOfAllApps(
+        new FakeAppBrowser().request("/auth/sign-out-of-all-apps", { method: "POST" }),
+      );
 
       expect(requireRedirect(signOut)).toMatch(/^https:\/\/auth\.test\/sign-out\?client_id=fake-app&/);
     });

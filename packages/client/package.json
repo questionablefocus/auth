@@ -20,8 +20,8 @@
       "default": "./dist/index.js"
     },
     "./cookies": {
-      "types": "./dist/session-cookie.d.ts",
-      "default": "./dist/session-cookie.js"
+      "types": "./dist/cookies.d.ts",
+      "default": "./dist/cookies.js"
     },
     "./errors": {
       "types": "./dist/sign-in-error.d.ts",

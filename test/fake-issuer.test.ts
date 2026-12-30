@@ -65,15 +65,15 @@ describe("the testing kit's fake issuer, with the client", () => {
     expect(await person.session(auth)).toBeNull();
   });
 
-  it("signs only this browser out of all apps when the client signs out everywhere, and goes back", async () => {
+  it("signs only this browser out of all apps when the client signs out of all apps, and goes back", async () => {
     const { auth, issuer } = fakeIssuerAndClient({}, { refreshAfterSeconds: 0.001 });
     const [signingOut, inAnotherTest] = [new Person(issuer), new Person(issuer)];
     await signingOut.signsInTo(auth);
     await inAnotherTest.signsInTo(auth);
 
-    const signOutOfTheApp = await auth.signOut(signingOut.app.request("/auth/sign-out", { method: "POST" }), {
-      everywhere: true,
-    });
+    const signOutOfTheApp = await auth.signOutOfAllApps(
+      signingOut.app.request("/auth/sign-out-of-all-apps", { method: "POST" }),
+    );
     const signOut = await signingOut.visitsTheIssuer(requireRedirect(signOutOfTheApp));
     await pastTheRefreshInterval();
 

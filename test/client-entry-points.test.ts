@@ -10,20 +10,25 @@ const BUILT_MODULES = import.meta.glob<string>("../packages/client/dist/**/*.js"
 });
 
 describe("the client's entry points", () => {
-  it.each(["./cookies", "./errors"] as const)(
-    "%s loads none of the client's dependencies, so apps can use it in every isolate cheaply",
-    (entry) => {
-      expect(packagesLoadedBy(entry)).toEqual([]);
-    },
-  );
+  it("load only the packages each needs, so the light ones cost apps nothing in an isolate whose sign-in is off", () => {
+    const loaded = Object.fromEntries(
+      Object.keys(clientPackage.exports).map((entry) => [entry, packagesLoadedBy(entry as ClientEntry)]),
+    );
 
-  it("the full client loads its OAuth library", () => {
-    expect(packagesLoadedBy(".")).toEqual(["oauth4webapi"]);
+    expect(loaded).toEqual({
+      ".": ["oauth4webapi"],
+      "./cookies": [],
+      "./errors": [],
+      "./testing": ["oauth4webapi"],
+      "./testing/node": ["node:http", "oauth4webapi"],
+    });
   });
 });
 
+type ClientEntry = keyof typeof clientPackage.exports;
+
 /** The packages (not the client's own modules) that importing `entry` loads, statically or dynamically. */
-function packagesLoadedBy(entry: keyof typeof clientPackage.exports): string[] {
+function packagesLoadedBy(entry: ClientEntry): string[] {
   const packages = new Set<string>();
   const visited = new Set<string>();
   const toVisit = [new URL(clientPackage.exports[entry].default, "file:///client/").href];
@@ -45,6 +50,8 @@ function builtSource(moduleUrl: string): string {
 }
 
 function importsOf(source: string): string[] {
-  const statements = source.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s*"([^"]+)"|\bimport\(\s*"([^"]+)"\s*\)/gm);
-  return [...statements].map((match) => match[1] ?? match[2] ?? "");
+  const statements = source.matchAll(
+    /^\s*(?:import|export)\b[^;]*?\bfrom\s*"([^"]+)"|^\s*import\s*"([^"]+)"|\bimport\(\s*"([^"]+)"\s*\)/gm,
+  );
+  return [...statements].map((match) => match[1] ?? match[2] ?? match[3] ?? "");
 }

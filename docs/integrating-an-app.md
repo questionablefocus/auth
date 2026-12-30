@@ -7,7 +7,7 @@ The steps:
 1. [Register the app](#1-register-the-app) here, in `app/apps.ts`.
 2. [Configure it](#2-configure-it): sign-in off until go-live, a local secret for local runs, then the client secret on both Workers.
 3. [Install the client](#3-install-the-client) from GitHub Packages.
-4. [Add three routes](#4-add-three-routes): `/auth/sign-in`, `/auth/callback` and `/auth/sign-out`.
+4. [Add four routes](#4-add-four-routes): `/auth/sign-in`, `/auth/callback`, `/auth/sign-out` and `/auth/sign-out-of-all-apps`.
 5. [Read the session](#5-read-the-session) in loaders.
 
 Then: [testing the app](#testing-the-app), [local development](#local-development), [previews](#previews), [releasing and upgrading the client](#releasing-and-upgrading-the-client), and the [rules for app authors](#rules-for-app-authors).
@@ -94,7 +94,7 @@ gh auth refresh -s read:packages   # once
 NODE_AUTH_TOKEN=$(gh auth token) pnpm add @questionablefocus/auth-client@^0.2.0
 ```
 
-which adds `"@questionablefocus/auth-client": "^0.2.0"` to `dependencies`. Pass the token the same way to every install, `NODE_AUTH_TOKEN=$(gh auth token) pnpm install`, rather than exporting it: `gh` refreshes its token, so an exported copy goes stale. The package is plain ESM JavaScript and `.d.ts` files, with one dependency, [`oauth4webapi`](https://github.com/panva/oauth4webapi), from npm. No install scripts run, so `onlyBuiltDependencies` needs nothing new. It works in the Worker build, `tsc -b` and Vitest in workerd, and in Node (for Playwright).
+which adds `"@questionablefocus/auth-client": "^0.2.0"` to `dependencies`. Pass the token the same way to every install, `NODE_AUTH_TOKEN=$(gh auth token) pnpm install`, rather than exporting it, so each install uses `gh`'s current token: an exported copy goes stale when `gh` replaces its token, and one exported before `gh auth refresh -s read:packages` can't read packages. The package is plain ESM JavaScript and `.d.ts` files, with one dependency, [`oauth4webapi`](https://github.com/panva/oauth4webapi), from npm. No install scripts run, so `onlyBuiltDependencies` needs nothing new. It works in the Worker build, `tsc -b` and Vitest in workerd, and in Node (for Playwright).
 
 **In CI**, every job that installs needs `packages: read`, and its install step needs the workflow's token:
 
@@ -138,7 +138,7 @@ Then the user saves a **Dependabot** secret named `PACKAGES_READ_TOKEN` in the a
 | `@questionablefocus/auth-client` | `createAuthClient`, and everything below | Yes: import it with `import()` where sign-in may be off |
 | `@questionablefocus/auth-client/cookies` | `sessionCookieName(clientId)`, `carriesSessionCookie(request, cookieName)`, `addSessionCookies(response, headers)` | No |
 | `@questionablefocus/auth-client/errors` | `SignInError` and its `SignInProblem` | No |
-| `@questionablefocus/auth-client/testing`, `/testing/node` | The fake issuer, for tests ([testing the app](#testing-the-app)) | No |
+| `@questionablefocus/auth-client/testing`, `/testing/node` | The fake issuer, for tests ([testing the app](#testing-the-app)) | Yes (only tests load them) |
 
 A Worker evaluates its static imports in every new isolate. So an app whose sign-in may be off (before go-live, on previews) loads the full client with `import()`, only once it knows sign-in is on, and takes everything else from the light entries. `import type { … }` from the main entry costs nothing at run time, so `Session`, `AuthClient` and the other types can come from there.
 
@@ -156,16 +156,25 @@ function clientSecretFor(issuer: string): string | undefined {
   return (isLocal && env.LOCAL_DAILIES_CLIENT_SECRET) || undefined;
 }
 
-let auth: Promise<AuthClient> | undefined;
+async function createdClient(issuer: string, clientSecret: string): Promise<AuthClient | null> {
+  try {
+    const { createAuthClient } = await import("@questionablefocus/auth-client");
+    return createAuthClient({ issuer, clientId: "dailies", clientSecret });
+  } catch (error) {
+    // A wrong setting turns sign-in off, rather than breaking every page.
+    console.error("Sign-in is off: its settings aren't right", error);
+    return null;
+  }
+}
 
-/** The app's auth client, or null where sign-in is off (before go-live, and on previews). */
+let auth: Promise<AuthClient | null> | undefined;
+
+/** The app's auth client, or null where sign-in is off (before go-live, on previews, or set up wrongly). */
 export async function authClient(): Promise<AuthClient | null> {
   const issuer = env.AUTH_ISSUER;
   const clientSecret = issuer ? clientSecretFor(issuer) : undefined;
   if (!issuer || !clientSecret) return null;
-  auth ??= import("@questionablefocus/auth-client").then(({ createAuthClient }) =>
-    createAuthClient({ issuer, clientId: "dailies", clientSecret }),
-  );
+  auth ??= createdClient(issuer, clientSecret);
   return auth;
 }
 
@@ -177,7 +186,7 @@ export async function requireAuthClient(): Promise<AuthClient> {
 }
 ```
 
-`createAuthClient` throws if a setting is wrong (an issuer that isn't `https` outside `localhost`, a secret under 32 characters). Hiking catches that and turns sign-in off instead, logging why.
+`createAuthClient` throws if a setting is wrong (an issuer that isn't `https` outside `localhost`, a secret under 32 characters), so the app turns sign-in off and logs why. After go-live, or in an app without a `secrets` block, `clientSecretFor` is just `env.DAILIES_CLIENT_SECRET`.
 
 The options:
 
@@ -194,13 +203,14 @@ The options:
 
 The callback URL and the home page that "Sign out of all apps" comes back to are worked out from each request's origin, so the same code works on localhost, previews and production.
 
-## 4. Add three routes
+## 4. Add four routes
 
 ```ts
 // app/routes.ts
 route("auth/sign-in", "routes/auth.sign-in.ts"),
 route("auth/callback", "routes/auth.callback.tsx"),
 route("auth/sign-out", "routes/auth.sign-out.ts"),
+route("auth/sign-out-of-all-apps", "routes/auth.sign-out-of-all-apps.ts"),
 ```
 
 **`/auth/sign-in`** sends the person to the auth service. Link to it with the page to come back to, `/auth/sign-in?return_to=<path>`, or pass `{ returnTo }`. Anything but a path on the app itself (an absolute URL, `//…`, `/\…`, or anything that resolves to one, such as `/.//…`) comes back to `/` instead.
@@ -237,29 +247,31 @@ export default function SignInFailed() {
 }
 ```
 
-**`/auth/sign-out`** signs out, from a POST by the app's own pages. Anything else, a GET or a POST from another site (even another of our apps), is refused with a 403. It always revokes the app's session at the auth service's `/revoke` and clears the cookie (the cookie is cleared even if the auth service can't be reached). Then it goes one of two ways:
+**`/auth/sign-out`** and **`/auth/sign-out-of-all-apps`** sign out, from a POST by the app's own pages. Anything else, a GET or a POST from another site (even another of our apps), is refused with a 403. Both revoke the app's session at the auth service's `/revoke` and clear the cookie (the cookie is cleared even if the auth service can't be reached). Then:
 
-- **"Sign out"**, of this app only, redirects to `redirectTo` (a path on the app). The auth service then asks "Continue as … / Not you?" at the next sign-in from that browser, so the next person on a shared device isn't signed in as the last one.
-- **"Sign out of all apps"**, with `{ everywhere: true }`, redirects to the auth service's `/sign-out?client_id=<app>&post_logout_redirect_uri=<the app's home page>`, which asks "Sign out of all Questionable Focus apps?" and then comes back to the app's `/`. The app is signed out at once, whatever the person answers there: "Stay signed in" keeps them signed in to the auth service and the other apps only.
-
-One route serves both, told apart by a form field. The client reads only the request's headers and cookies, so the route can read the form first:
+- **`/auth/sign-out`**, "Sign out" of this app only, redirects to `redirectTo` (a path on the app). The auth service then asks "Continue as … / Not you?" at the next sign-in from that browser, so the next person on a shared device isn't signed in as the last one.
+- **`/auth/sign-out-of-all-apps`**, "Sign out of all apps", redirects to the auth service's `/sign-out?client_id=<app>&post_logout_redirect_uri=<the app's home page>`, which asks "Sign out of all Questionable Focus apps?" and then comes back to the app's `/`. The app is signed out at once, whatever the person answers there: "Stay signed in" keeps them signed in to the auth service and the other apps only.
 
 ```ts
 // app/routes/auth.sign-out.ts
 export async function action({ request }: Route.ActionArgs) {
-  const auth = await requireAuthClient();
-  const form = await request.clone().formData();
-  return auth.signOut(request, form.has("everywhere") ? { everywhere: true } : { redirectTo: "/signed-out" });
+  return (await requireAuthClient()).signOut(request, { redirectTo: "/signed-out" });
+}
+```
+
+```ts
+// app/routes/auth.sign-out-of-all-apps.ts
+export async function action({ request }: Route.ActionArgs) {
+  return (await requireAuthClient()).signOutOfAllApps(request);
 }
 ```
 
 ```tsx
-// wherever the app shows who's signed in, and on the signed-out page (the second form works without a session)
+// wherever the app shows who's signed in, and the second on the signed-out page too (it works without a session)
 <form method="post" action="/auth/sign-out">
   <button>Sign out</button>
 </form>
-<form method="post" action="/auth/sign-out">
-  <input type="hidden" name="everywhere" value="1" />
+<form method="post" action="/auth/sign-out-of-all-apps">
   <button>Sign out of all apps</button>
 </form>
 ```
@@ -388,7 +400,7 @@ cloudflareTest(async ({ inject }) => ({
 }));
 ```
 
-A test then plays the browser: it requests `/auth/sign-in` from the Worker, follows the redirect to the fake issuer with `fetch(location, { redirect: "manual" })` (adding `login_hint` to choose who signs in), and requests the callback it's sent back to with the sign-in cookie. The callback URL comes from the request's origin, so register the origin the tests use (`https://dailies.test` above). To test "Sign out of all apps", POST to the app's `/auth/sign-out` with `everywhere`, and fetch the fake issuer's `/sign-out` it redirects to with the `fake_issuer_session` cookie the fake set at `/authorize`.
+A test then plays the browser: it requests `/auth/sign-in` from the Worker, follows the redirect to the fake issuer with `fetch(location, { redirect: "manual" })` (adding `login_hint` to choose who signs in), and requests the callback it's sent back to with the sign-in cookie. The callback URL comes from the request's origin, so register the origin the tests use (`https://dailies.test` above). To test "Sign out of all apps", POST to the app's `/auth/sign-out-of-all-apps`, and fetch the fake issuer's `/sign-out` it redirects to with the `fake_issuer_session` cookie the fake set at `/authorize`.
 
 **Playwright.** Run it as one of the `webServer`s, from a small script, and point the app at it (`AUTH_ISSUER=http://localhost:4181` in the `.dev.vars` the test server reads):
 
@@ -415,10 +427,10 @@ await page.route("http://localhost:4180/auth/sign-in*", async (route) => {
 
 ## Local development
 
-`.dev.vars` sets `AUTH_ISSUER` and `<APP>_CLIENT_SECRET`. The quickest way is the fake issuer: run the Playwright script above with the dev server's callback (`http://localhost:5173/auth/callback`) and set `AUTH_ISSUER` to it. To work against the real sign-in pages, run the auth service locally with the WorkOS emulator (the auth Worker's `.dev.vars` then needs the same secret):
+`.dev.vars` sets `AUTH_ISSUER` and the client secret: `LOCAL_<APP>_CLIENT_SECRET` until go-live, in an app with a `secrets` block, and `<APP>_CLIENT_SECRET` after ([step 2](#2-configure-it)). The quickest way is the fake issuer: run the Playwright script above with the dev server's callback (`http://localhost:5173/auth/callback`) and set `AUTH_ISSUER` to it. To work against the real sign-in pages, run the auth service locally with the WorkOS emulator (the auth Worker's `.dev.vars` then needs the same secret):
 
 1. In this repo: `cp .dev.vars.example .dev.vars`, add `DAILIES_CLIENT_SECRET=<any value of 32 or more characters>`, then `pnpm db:migrate:local`, `pnpm dev:workos` in one terminal and `pnpm dev` (port 5173) in another.
-2. In the app: `AUTH_ISSUER=http://localhost:5173` and the same `DAILIES_CLIENT_SECRET` in `.dev.vars`, then `pnpm dev`.
+2. In the app: `AUTH_ISSUER=http://localhost:5173` and the same secret, as `LOCAL_DAILIES_CLIENT_SECRET` until go-live, in `.dev.vars`, then `pnpm dev`.
 
 The development registry accepts the app's callback on any localhost port. The client allows an `http://localhost` issuer, and only that: anywhere else it must be `https`. `__Host-` cookies need a secure context, which Chrome and Firefox count `http://localhost` as; Safari doesn't, so sign in locally with Chrome or Firefox.
 
@@ -454,7 +466,7 @@ Apps' CI and Dependabot install it with their own `GITHUB_TOKEN`, which can only
 - **Key the app's data on `session.accountId` only**, never on `email`. The account ID is the same in every Questionable Focus app and never reused; an email address can change, and two accounts can have held the same one. `emailVerified` says whether the provider confirmed the address.
 - **Set `getSession`'s `headers` on every response, with `addSessionCookies`**, or refreshed sessions are lost, and a sign-out can be undone by the session refreshed on its way in (see [Read the session](#5-read-the-session)).
 - **Never cache a page for one person as everyone's.** Signed-in pages are per person.
-- **Only sign out from a POST**, with `auth.signOut`, from the app's own pages (it refuses anything else).
+- **Only sign out from a POST**, with `auth.signOut` or `auth.signOutOfAllApps`, from the app's own pages (they refuse anything else).
 - **Send people back to paths on the app only.** The client already refuses anything else as `returnTo` and `redirectTo`; don't build redirects around it.
 - **Keep the client secret secret**: a Worker secret only, never in the repo, `vars`, logs, chat or issues. Don't log tokens or cookies.
 - **Use `__Host-` cookies** (the client insists on it for its own), and don't give its cookies a `Domain`: each app's session belongs to that app alone.

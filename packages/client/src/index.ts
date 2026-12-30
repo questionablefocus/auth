@@ -5,12 +5,12 @@
 import * as oauth from "oauth4webapi";
 
 import { authService, type Session, type SignInSecrets } from "./auth-service.ts";
-import { sealedCookies } from "./cookies.ts";
-import { sessionCookieName } from "./session-cookie.ts";
+import { sessionCookieName } from "./cookies.ts";
+import { sealedCookies } from "./sealed-cookies.ts";
 import { SignInError } from "./sign-in-error.ts";
 
 export type { Session } from "./auth-service.ts";
-export { addSessionCookies, carriesSessionCookie, sessionCookieName } from "./session-cookie.ts";
+export { addSessionCookies, carriesSessionCookie, sessionCookieName } from "./cookies.ts";
 export { SignInError, type SignInProblem } from "./sign-in-error.ts";
 
 export interface AuthClientOptions {
@@ -38,13 +38,6 @@ export interface AuthClientOptions {
   fetch?: typeof fetch;
 }
 
-/**
- * How to sign out: of this app only, coming back to `redirectTo` (a path on this app, `/` by default), or `everywhere`:
- * this app, then every Questionable Focus app at the auth service, which asks first and comes back to this app's home
- * page.
- */
-export type SignOutOptions = { everywhere?: false; redirectTo?: string } | { everywhere: true };
-
 export interface SessionCheck {
   session: Session | null;
   /** `Set-Cookie` headers the response must carry (see `addSessionCookies`): a refreshed session, or a cleared one. */
@@ -69,11 +62,16 @@ export interface AuthClient {
    */
   getSession(request: Request): Promise<SessionCheck>;
   /**
-   * Signs out, from a same-origin POST: revokes the app's session with the auth service and clears its cookie, then
-   * redirects to `redirectTo` on this app, or with `everywhere`, to the auth service's "Sign out of all Questionable
-   * Focus apps?" page, which comes back to this app's home page. Anything else is refused (403).
+   * Signs out of this app only, from a same-origin POST: revokes the session with the auth service, clears its cookie
+   * and redirects to `redirectTo` (a path on this app, `/` by default). Anything else is refused (403).
    */
-  signOut(request: Request, options?: SignOutOptions): Promise<Response>;
+  signOut(request: Request, options?: { redirectTo?: string }): Promise<Response>;
+  /**
+   * Signs out of this app and then of every Questionable Focus app, from a same-origin POST: signs out of this app as
+   * `signOut` does, then redirects to the auth service's "Sign out of all Questionable Focus apps?" page, which comes
+   * back to this app's home page. Anything else is refused (403).
+   */
+  signOutOfAllApps(request: Request): Promise<Response>;
 }
 
 const MAX_REFRESH_AFTER_SECONDS = 15 * 60;
@@ -101,11 +99,24 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const signInCookie = sealedCookie<SignInInProgress>(`${settings.sessionCookieName}_sign_in`, SIGN_IN_MAX_AGE_SECONDS);
   const callbackUrl = (request: Request) => new URL(settings.callbackPath, request.url).href;
 
-  /** Where a sign-out goes: back into the app, or on to sign out of every app, which comes back to its home page. */
-  function afterSigningOut(request: Request, signOut: SignOutOptions): string {
-    const appOrigin = new URL(request.url).origin;
-    if (signOut.everywhere) return auth.signOutOfAllAppsUrl(`${appOrigin}/`);
-    return pathOnThisApp(signOut.redirectTo, appOrigin) ?? "/";
+  /**
+   * Signs out of the app, from a POST by its own pages only (anything else is refused): revokes the session with the
+   * auth service, clears its cookie and redirects to `location(request)`.
+   */
+  async function signedOut(request: Request, location: (request: Request) => string): Promise<Response> {
+    if (request.method !== "POST" || !isFromThisApp(request)) {
+      return new Response("Sign out with this app's own Sign out button", { status: 403 });
+    }
+    const stored = await sessionCookie.read(request);
+    if (typeof stored !== "string") {
+      try {
+        await auth.revoke(stored.refreshToken);
+      } catch (error) {
+        // The cookie is cleared all the same: the person asked to sign out, and the token goes with the cookie.
+        console.error("Couldn't revoke the session with the auth service", error);
+      }
+    }
+    return redirect(location(request), [sessionCookie.cleared]);
   }
 
   async function startedSession(session: Session, refreshToken: string): Promise<string> {
@@ -161,20 +172,12 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       return checkWithAuthService(stored);
     },
 
-    async signOut(request, signOutOptions = {}) {
-      if (request.method !== "POST" || !isFromThisApp(request)) {
-        return new Response("Sign out with this app's own Sign out button", { status: 403 });
-      }
-      const stored = await sessionCookie.read(request);
-      if (typeof stored !== "string") {
-        try {
-          await auth.revoke(stored.refreshToken);
-        } catch (error) {
-          // The cookie is cleared all the same: the person asked to sign out, and the token goes with the cookie.
-          console.error("Couldn't revoke the session with the auth service", error);
-        }
-      }
-      return redirect(afterSigningOut(request, signOutOptions), [sessionCookie.cleared]);
+    async signOut(request, { redirectTo } = {}) {
+      return signedOut(request, ({ url }) => pathOnThisApp(redirectTo, new URL(url).origin) ?? "/");
+    },
+
+    async signOutOfAllApps(request) {
+      return signedOut(request, ({ url }) => auth.signOutOfAllAppsUrl(new URL("/", url).href));
     },
   };
 }
