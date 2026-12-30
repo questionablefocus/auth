@@ -1,8 +1,13 @@
-import { OauthException } from "@workos-inc/node";
+import { AuthenticationException, type AuthenticationResponse, OauthException } from "@workos-inc/node";
 import { env, waitUntil } from "cloudflare:workers";
 import { data, redirect } from "react-router";
 
 import { findOrCreateAccount } from "./accounts.server";
+import {
+  deletePendingEmailVerification,
+  findPendingEmailVerification,
+  pauseSignInForEmailVerification,
+} from "./pending-email-verifications.server";
 import { beginPendingSignIn, clearedSignInCookie, takePendingSignIn } from "./pending-sign-ins.server";
 import { replaceSession } from "./sessions.server";
 import { SIGN_IN_PROBLEM_STATUS, type SignInProblem } from "./sign-in-problem";
@@ -60,9 +65,49 @@ export async function finishWorkOSSignIn(request: Request): Promise<SignInStep> 
       codeVerifier: pending.codeVerifier,
     });
   } catch (error) {
+    if (isEmailVerificationRequired(error)) return pauseForEmailVerification(error);
     return { problem: problemFromWorkOSError(error), cookies };
   }
+  return completeSignIn(request, authentication, cookies);
+}
 
+/** What the "Check your email" page shows: the address WorkOS sent the code to, or null when nothing is waiting for one. */
+export async function emailAwaitingVerification(request: Request): Promise<string | null> {
+  return (await findPendingEmailVerification(request))?.email ?? null;
+}
+
+/**
+ * Finishes a sign-in paused for email verification with the code the person entered. A wrong code can be tried
+ * again; a code WorkOS won't take any more (expired, or too many tries) means starting the sign-in again, which
+ * emails a new one.
+ */
+export async function finishEmailVerification(request: Request, code: string): Promise<SignInStep | "wrong-code"> {
+  const pending = await findPendingEmailVerification(request);
+  if (!pending) return { problem: "expired", cookies: [] };
+  if (!code) return "wrong-code";
+
+  let authentication;
+  try {
+    authentication = await createWorkOSClient(env).userManagement.authenticateWithEmailVerification({
+      code,
+      pendingAuthenticationToken: pending.pendingAuthenticationToken,
+    });
+  } catch (error) {
+    if (workosErrorCode(error) === "invalid_one_time_code") return "wrong-code";
+    await deletePendingEmailVerification(pending.id);
+    const problem = isRefusedRequest(error) ? "code-expired" : problemFromWorkOSError(error);
+    return { problem, cookies: [clearedSignInCookie] };
+  }
+  await deletePendingEmailVerification(pending.id);
+  return completeSignIn(request, authentication, [clearedSignInCookie]);
+}
+
+/** Signs the WorkOS user in here: finds or creates their account and starts a new session in this browser. */
+async function completeSignIn(
+  request: Request,
+  authentication: AuthenticationResponse,
+  cookies: string[],
+): Promise<SignInStep> {
   const accountId = await findOrCreateAccount(authentication.user);
   const { sessionCookie, retiredWorkOSSessionId } = await replaceSession(
     request,
@@ -71,6 +116,36 @@ export async function finishWorkOSSignIn(request: Request): Promise<SignInStep> 
   );
   if (retiredWorkOSSessionId) revokeWorkOSSessionInBackground(retiredWorkOSSessionId);
   return { redirectTo: "/", cookies: [...cookies, sessionCookie] };
+}
+
+type EmailVerificationRequired = AuthenticationException & { pendingAuthenticationToken: string };
+
+function isEmailVerificationRequired(error: unknown): error is EmailVerificationRequired {
+  return (
+    error instanceof AuthenticationException &&
+    error.code === "email_verification_required" &&
+    typeof error.pendingAuthenticationToken === "string"
+  );
+}
+
+/** WorkOS has emailed the person a code: keep its pending token here and ask them for the code. */
+async function pauseForEmailVerification(error: EmailVerificationRequired): Promise<SignInStep> {
+  const email = typeof error.rawData.email === "string" ? error.rawData.email : "";
+  const signInCookie = await pauseSignInForEmailVerification({
+    pendingAuthenticationToken: error.pendingAuthenticationToken,
+    email,
+  });
+  return { redirectTo: "/check-email", cookies: [signInCookie] };
+}
+
+/** WorkOS's error code, such as `invalid_one_time_code` or `one_time_code_expired`. */
+function workosErrorCode(error: unknown): unknown {
+  return error instanceof Error && "code" in error ? error.code : undefined;
+}
+
+/** A 400 from WorkOS: the code or the pending token can no longer be used (as opposed to WorkOS failing). */
+function isRefusedRequest(error: unknown): boolean {
+  return error instanceof Error && "status" in error && error.status === 400;
 }
 
 /**
@@ -88,7 +163,7 @@ export function revokeWorkOSSessionInBackground(sessionId: string): void {
 
 /**
  * `invalid_grant` means the code was expired, used already or didn't match the verifier: the sign-in has to start
- * again. Anything else (WorkOS down or unreachable, refusing our key, asking for a step we don't offer yet) can't be
+ * again. Anything else (WorkOS down or unreachable, refusing our key, asking for a step we don't offer) can't be
  * fixed by the person, so it's logged without their details.
  */
 function problemFromWorkOSError(error: unknown): SignInProblem {
