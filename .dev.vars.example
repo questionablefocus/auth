@@ -8,3 +8,12 @@ WORKOS_API_URL=http://localhost:4100
 # Local development and tests: the development app registry (app/apps.ts), which accepts localhost callbacks and
 # knows the fake apps the tests sign in to. Production and previews set APP_ENVIRONMENT in wrangler.jsonc.
 APP_ENVIRONMENT=development
+
+# Local development and the end-to-end tests: an ID-token signing key made for them, used nowhere else (a JWK Set of
+# private ES256 keys; the first signs). It only works in development: outside it, keys from this repo are refused.
+# Production's own comes with PLAN A5.
+ID_TOKEN_SIGNING_KEYS={"keys":[{"kty":"EC","crv":"P-256","x":"7Dsmgd3BScMgf6VMmtwqhq48TIOzcWlWWiqW7tjJcF0","y":"Dn-6tnNORUX687IV93GsfJeS_dbCVjFn__MJNN3SyoY","d":"7VfFbz_qD-m_WLFXP8pKuXjGHfCAkwTGlZNGbBjTCG8","kid":"local-development","alg":"ES256"}]}
+
+# The fake app's client secret (app/apps.ts registers fake-app in development only), for the end-to-end tests'
+# e2e/fake-app/server.ts and for trying /token locally.
+FAKE_APP_CLIENT_SECRET=fake-app-secret-for-tests-only

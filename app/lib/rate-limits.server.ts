@@ -1,17 +1,24 @@
 import { env } from "cloudflare:workers";
 import { data } from "react-router";
 
-/** The sign-in endpoints a browser calls, each limited separately per IP address (PLAN 1.4). */
-type SignInEndpoint = "sign-in" | "authorize" | "callback" | "check-email";
+/** The sign-in endpoints, each limited separately per sender (PLAN 1.4). */
+type SignInEndpoint = "sign-in" | "authorize" | "callback" | "check-email" | "token" | "userinfo";
 
 /**
- * Refuses the request (429) once its sender has made too many requests to `endpoint` this minute. Social-only sign-in
- * leaves nothing to guess, so the limit only blunts floods (each starting a sign-in writes to D1, for example).
+ * Whether the request's sender is still within this minute's requests to `endpoint`. Social-only sign-in leaves
+ * nothing to guess, so the limit only blunts floods (each starting a sign-in writes to D1, for example).
  */
-export async function requireWithinSignInRateLimit(request: Request, endpoint: SignInEndpoint): Promise<void> {
+export async function isWithinSignInRateLimit(request: Request, endpoint: SignInEndpoint): Promise<boolean> {
   const sender = senderOf(request.headers.get("CF-Connecting-IP"));
   const { success } = await env.SIGN_IN_REQUESTS.limit({ key: `${endpoint}:${sender}` });
-  if (!success) throw data("Too many sign-in requests from here just now. Try again in a minute.", { status: 429 });
+  return success;
+}
+
+/** For pages: refuses the request (429) once its sender is over the limit. */
+export async function requireWithinSignInRateLimit(request: Request, endpoint: SignInEndpoint): Promise<void> {
+  if (!(await isWithinSignInRateLimit(request, endpoint))) {
+    throw data("Too many sign-in requests from here just now. Try again in a minute.", { status: 429 });
+  }
 }
 
 /**

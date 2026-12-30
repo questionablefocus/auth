@@ -25,8 +25,11 @@ export interface RegisteredApp {
     development: RegExp[];
   };
   /** The Worker secret holding the app's client secret, for /token. */
-  clientSecretName: string;
+  clientSecretName: ClientSecretName;
 }
+
+/** The Worker secrets holding apps' client secrets, each set once its app starts signing in. */
+export type ClientSecretName = "HIKING_CLIENT_SECRET" | "DAILIES_CLIENT_SECRET" | "FAKE_APP_CLIENT_SECRET";
 
 /** Any port on localhost, for an app running locally (development and tests only). */
 const LOCAL_CALLBACK = /^http:\/\/localhost:\d{1,5}\/auth\/callback$/;

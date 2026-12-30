@@ -19,7 +19,8 @@ type AuthorizeParameter = (typeof AUTHORIZE_PARAMETERS)[number];
 const CODE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 /** Generous for a random `state` or `nonce`, while keeping them out of headers' way. */
 const MOST_OPAQUE_VALUE_LENGTH = 512;
-const SUPPORTED_SCOPES = new Set(["openid", "email", "profile"]);
+/** The scopes an app may ask for. They don't change what the tokens carry. */
+export const SUPPORTED_SCOPES: ReadonlySet<string> = new Set(["openid", "email", "profile"]);
 
 /** An /authorize request that checked out: a registered app, one of its callbacks, and PKCE. */
 export interface AuthorizeRequest {
