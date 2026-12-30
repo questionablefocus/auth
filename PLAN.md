@@ -14,7 +14,7 @@ How we get from an empty repo to one Questionable Focus account that signs peopl
 ### 1.1 Product
 
 - **One account for every app.** A person signs up once, from whichever app they arrived at, and the same account then signs them in to every other Questionable Focus app. Today's apps are [hiking](https://hiking.questionablefocus.com) and [dailies](https://dailies.questionablefocus.com); future apps plug in with a registry entry and a few lines of client code.
-- **Social sign-in only.** No usernames or passwords. People continue with a provider (Google, Apple, GitHub, … see Q2). Sign-up and sign-in are the same action: the first sign-in creates the account.
+- **Social sign-in only.** No usernames or passwords. People continue with Google or Microsoft (Q2; more providers can be added later). Sign-up and sign-in are the same action: the first sign-in creates the account.
 - **Our own pages.** Sign-in, sign-up, "continue to app" and account pages are built here, in the Questionable Focus style. We do not use WorkOS's hosted AuthKit UI.
 - **Back to where you were.** Every sign-in starts from an app and ends back on the exact page the person left, on that app.
 - **Know which apps you use.** Each account remembers the apps it has signed in to. That becomes the "your apps" dashboard later (quick links), and is the hook for per-app access control (Q1) and, later, billing (possibly on its own subdomain).
@@ -40,8 +40,8 @@ The auth service is a small **OpenID Connect–shaped identity provider** for ou
                                              3. /callback/workos ◀──────────────────────── code ◀───────────────────┘
                                                 authenticateWithCode → auth session
                                                 (already signed in? steps 2–3 are skipped)
-                                             4. App access check (Q1), record the app,
-                                                "Continue to Hiking" (Q4)
+                                             4. App access check (Q1); first time on this
+                                                app? "Continue to Hiking as …" (Q4)
  5. /auth/callback?code=…&state=… ◀──────────
  6. POST /token (code + verifier + app secret) ▶
     ◀── ID token (account ID, email, name, picture)
@@ -50,16 +50,16 @@ The auth service is a small **OpenID Connect–shaped identity provider** for ou
 ```
 
 - **Redirect safety.** Each app registers its exact callback URLs. `/authorize` refuses anything else and never redirects to an unregistered URL, so there's no open redirect. The page to return to after sign-in is kept by the app (in its own `state`), not passed through the auth service.
-- **Second app, same person.** Because the auth service keeps its own session, signing in to a second app is a redirect and (per Q4) at most one tap.
+- **Second app, same person.** Because the auth service keeps its own session, signing in to a second app is one tap ("Continue to Dailies as Marcus", with a "Not you?" link) the first time, and silent after that (Q4).
 - **Signing out** of an app ends that app's session. "Sign out everywhere" ends the auth session and every app session (apps check back with the auth service when they refresh; see A4).
 
 ### 1.3 WorkOS
 
-- **User Management API, no hosted UI.** `userManagement.getAuthorizationUrl({ provider: "GoogleOAuth" | "AppleOAuth" | "GitHubOAuth" | "MicrosoftOAuth", redirectUri, state, codeChallenge })` sends the person straight to the provider, skipping AuthKit's pages. `authenticateWithCode` finishes it and returns the WorkOS user plus access and refresh tokens.
+- **User Management API, no hosted UI.** `userManagement.getAuthorizationUrl({ provider: "GoogleOAuth" | "MicrosoftOAuth", redirectUri, state, codeChallenge })` sends the person straight to the provider, skipping AuthKit's pages. `authenticateWithCode` finishes it and returns the WorkOS user plus access and refresh tokens.
 - **Accounts and linking.** WorkOS creates the user on first sign-in and links providers that share a verified email address to the same user. Our account ID is our own ULID, mapped to the WorkOS user ID, so we're never locked to WorkOS IDs.
 - **SDK:** `@workos-inc/node` (12.x, runs on Cloudflare Workers). Pinned and kept current by Dependabot.
 - **Webhooks / events** (later): `user.updated` and `user.deleted` keep our copy of name, email and picture current.
-- **Environments:** a WorkOS *staging* environment for PR previews and a *production* environment for `auth.questionablefocus.com`. Social provider credentials (Google, Apple, …) are configured in the WorkOS dashboard per environment.
+- **Environments:** a WorkOS *staging* environment for PR previews and a *production* environment for `auth.questionablefocus.com`. Google and Microsoft OAuth credentials are configured in the WorkOS dashboard per environment.
 
 ### 1.4 Architecture on Cloudflare
 
@@ -80,12 +80,13 @@ Same stack and conventions as hiking and dailies, so the three repos feel the sa
 | Table | Purpose |
 |---|---|
 | `accounts` | `id` (ULID), `workos_user_id` (unique), `email`, `name`, `picture_url`, `created_at`, `last_signed_in_at` |
-| `app_usage` | `(account_id, app_id)` PK, `first_signed_in_at`, `last_signed_in_at`, and later `status` (Q1). Powers "your apps" and access control. |
+| `app_usage` | `(account_id, app_id)` PK, `first_signed_in_at`, `last_signed_in_at`. Powers "your apps" and the "Continue to <app>" screen (shown only when there is no row yet). |
 | `authorization_codes` | One-time codes for step 5: hashed code, app, account, redirect URI, PKCE challenge, expiry (60 s), used flag. |
+| `app_access` | Per-app access rules (Q1). An app in the registry is `open` or `invite_only`; invite-only apps allow the accounts listed here. Empty at launch. |
 | `sessions` | The auth service's own sessions: hashed session token, account, WorkOS session ID, created/expires/revoked. Cookie: `__Host-qf_session`. |
 | `app_sessions` (A4) | A refresh token per app sign-in, so apps can stay signed in and "sign out everywhere" can revoke them. |
 
-**The app registry is code, not data** (`app/apps.ts`): ID, display name, home URL, allowed callback URLs (production, preview pattern, localhost) and the name of the secret holding its client secret. Apps change rarely and a PR is the right review for a new one.
+**The app registry is code, not data** (`app/apps.ts`): ID, display name, home URL, access (`open` or `invite_only`, Q1), allowed callback URLs (production, preview pattern, localhost) and the name of the secret holding its client secret. Apps change rarely and a PR is the right review for a new one.
 
 ### 1.6 What an app does to use it
 
@@ -122,12 +123,12 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 ### Milestone 1: sign in at auth.questionablefocus.com
 
 - [ ] **A2 Sign in and sign up.** Our sign-in page with provider buttons → WorkOS → `/callback/workos` → account created or found → auth session. A signed-in account page (name, email, picture, sign out). Errors handled (cancelled consent, provider error, expired state).
-- [ ] **A3 Sign in to an app.** App registry; `/authorize` with callback validation and PKCE; access check and app usage recorded; "Continue to <app>" (Q4); `/token` code exchange returning a signed ID token; JWKS and `/.well-known/openid-configuration`. Tested end to end with the fake app.
+- [ ] **A3 Sign in to an app.** App registry; `/authorize` with callback validation and PKCE; access check and app usage recorded; "Continue to <app> as …" on first use of an app, silent after (Q4); `/token` code exchange returning a signed ID token; JWKS and `/.well-known/openid-configuration`. Tested end to end with the fake app.
 - [ ] **A4 Staying signed in and signing out.** Refresh tokens per app sign-in, rotation, revocation; sign out of one app; "sign out everywhere".
 
 ### Milestone 2: the apps use it
 
-- [ ] **A5 Production setup.** WorkOS production environment, social provider credentials, secrets, real sign-in on production verified by the user.
+- [ ] **A5 Production setup.** WorkOS production environment, Google and Microsoft OAuth credentials, secrets, real sign-in on production verified by the user.
 - [ ] **A6 Client and guide.** A small shared client (sign-in redirect, callback, session cookie, refresh) and an integration guide in `docs/`.
 - [ ] **A7 Dailies signs in.** Sign in from dailies; claim the anonymous player for the account (dailies repo, coordinated from here).
 - [ ] **A8 Hiking signs in.** Sign in from hiking; saved plans and place-type preferences per account (hiking repo).
@@ -144,19 +145,7 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 
 ## Part 3: Open questions
 
-**Q1. Which apps can an account use?**
-Options: (a) any account can use any app, and the first sign-in to an app just records it; (b) as (a), but some apps can be marked invite-only / closed (an allowlist per app); (c) every app is invite-only.
-*Recommendation:* (b), with every app open today. It costs one `status` column and one check, and lets a future private or beta app stay closed.
-
-**Q2. Which social providers at launch?**
-*Recommendation:* Google and Apple (covers most people, and Apple is needed if a native iOS app ever offers social sign-in), plus GitHub if you'd like it for yourself.
-
-**Q3. Do we need roles (RBAC) now?**
-*Recommendation:* not at launch. Today's only role is "admin of hiking's route books", which Cloudflare Access already covers. When we need roles, keep them per app in our own D1 (`app_roles(account_id, app_id, role)`) and put them in the ID token. WorkOS RBAC is built around organizations, which our consumer accounts don't have.
-
-**Q4. What happens when a signed-in person opens a second app?**
-Options: (a) silent: they bounce through the auth service and land back signed in; (b) one tap: a "Continue to Dailies as Marcus" page the first time they use each app, silent after that; (c) one tap every time.
-*Recommendation:* (b). It tells people their Questionable Focus account is shared across apps, and gives them a "not you?" escape on shared devices.
+Q1–Q4 are answered (see the decisions log).
 
 **Q5. How long do people stay signed in?**
 *Recommendation:* 400 days on the auth service (browser cookie maximum) and 30 days rolling per app, refreshed silently.
@@ -175,3 +164,7 @@ Options: (a) silent: they bounce through the auth service and land back signed i
 | — | **Tested against the WorkOS emulator** (`@workos/emulate`), not hand-written mocks. Latest SDKs. | 2026-12-30 |
 | — | **Repo is public** (`questionablefocus/auth`) because the org's December GitHub Actions minutes have run out. Same setup and practices as hiking and dailies. | 2026-12-30 |
 | — | **OIDC-shaped broker, not a shared parent-domain cookie** (coordinator's recommendation, see 1.2): each app gets its own session via an authorization code + PKCE, and the auth service decides and records which apps each account uses. | 2026-12-30 |
+| Q1 | **Every app is open, but can be closed per app.** Any account can use any app today; an app can be made invite-only later (e.g. a private beta), allowing only listed accounts. Every app sign-in is recorded. | 2026-12-30 |
+| Q2 | **Google and Microsoft** at launch. More providers later. | 2026-12-30 |
+| Q3 | **No roles at launch.** Hiking's `/admin` stays on Cloudflare Access. When roles are needed: per-app roles in our own D1, carried in the ID token, not WorkOS RBAC (organisation-based). | 2026-12-30 |
+| Q4 | **One tap the first time an account uses an app** ("Continue to Dailies as Marcus", with "Not you?"), silent after that. | 2026-12-30 |
