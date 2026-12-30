@@ -62,7 +62,7 @@ import { env } from "cloudflare:workers";
 
 let auth: AuthClient | undefined;
 
-/** The app's auth client, or null where sign-in isn't set up (such as previews: see the guide). */
+/** The app's auth client, or null where sign-in isn't set up (previews, for now). */
 export function authClient(): AuthClient | null {
   if (!env.AUTH_ISSUER || !env.DAILIES_CLIENT_SECRET) return null;
   auth ??= createAuthClient({
@@ -72,7 +72,16 @@ export function authClient(): AuthClient | null {
   });
   return auth;
 }
+
+/** The auth client, for the sign-in routes: where sign-in isn't set up, they answer 503. */
+export function requireAuthClient(): AuthClient {
+  const client = authClient();
+  if (!client) throw new Response("Sign-in isn't available here", { status: 503 });
+  return client;
+}
 ```
+
+Declare `DAILIES_CLIENT_SECRET` the way the app declares its other secrets, so `wrangler types` types it.
 
 The options:
 
@@ -103,9 +112,7 @@ route("auth/sign-out", "routes/auth.sign-out.ts"),
 ```ts
 // app/routes/auth.sign-in.ts
 export async function loader({ request }: Route.LoaderArgs) {
-  const auth = authClient();
-  if (!auth) throw new Response("Sign-in isn't available here", { status: 503 });
-  return auth.signIn(request);
+  return requireAuthClient().signIn(request);
 }
 ```
 
@@ -117,7 +124,7 @@ import { SignInError } from "@questionablefocus/auth-client";
 
 export async function loader({ request }: Route.LoaderArgs) {
   try {
-    return await authClient()!.handleCallback(request);
+    return await requireAuthClient().handleCallback(request);
   } catch (error) {
     if (error instanceof SignInError) return { problem: error.problem };
     throw error;
@@ -138,7 +145,7 @@ export default function SignInFailed() {
 ```ts
 // app/routes/auth.sign-out.ts
 export async function action({ request }: Route.ActionArgs) {
-  return authClient()!.signOut(request, { redirectTo: "/signed-out" });
+  return requireAuthClient().signOut(request, { redirectTo: "/signed-out" });
 }
 ```
 
@@ -226,7 +233,7 @@ The client is released by tagging this repo `client-v<semver>` once the change i
 
 Tags are never moved or reused: apps' lockfiles pin the commit a tag pointed to. Semver: a patch for fixes, a minor for anything new and compatible, a major (or, before 1.0, a minor) for anything an app must change.
 
-An app upgrades by changing the tag in its `package.json` and running `pnpm install` (or `pnpm add "github:questionablefocus/auth#client-v0.2.0&path:packages/client"`). Dependabot doesn't follow Git tags for a dependency like this one (it can't see tags of a subdirectory package), so nothing will prompt the upgrade: check the client's tags (`git ls-remote --tags https://github.com/questionablefocus/auth 'client-v*'`) when touching sign-in, and upgrade apps by hand when a release matters to them. The client's own dependency, `oauth4webapi`, is a caret range, so apps get its fixes from their own lockfile updates.
+An app upgrades by changing the tag in its `package.json` and running `pnpm install` (or `pnpm add "github:questionablefocus/auth#client-v0.2.0&path:packages/client"`). Dependabot doesn't follow Git tags well, and nothing tells it that `client-v` tags belong to this subdirectory package, so don't count on it to prompt the upgrade: check the client's tags (`git ls-remote --tags https://github.com/questionablefocus/auth 'client-v*'`) when touching sign-in, and upgrade apps by hand when a release matters to them. The client's own dependency, `oauth4webapi`, is a caret range, so apps get its fixes from their own lockfile updates.
 
 ## Rules for app authors
 
