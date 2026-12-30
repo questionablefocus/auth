@@ -1,7 +1,7 @@
 {
   "extends": "./tsconfig.base.json",
   "include": ["app/**/*", "workers/**/*", "test/**/*", ".react-router/types/**/*", "worker-configuration.d.ts"],
-  "exclude": ["test/global-setup.ts"],
+  "exclude": ["test/global-setup.ts", "test/fake-issuer-setup.ts"],
   "compilerOptions": {
     "composite": true,
     "tsBuildInfoFile": "./node_modules/.cache/tsconfig.cloudflare.tsbuildinfo",

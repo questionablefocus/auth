@@ -1,6 +1,8 @@
 /** The client's requests to the auth service, and its checks of the answers, through `oauth4webapi`. */
 import * as oauth from "oauth4webapi";
 
+import { endpointsOf } from "./endpoints.ts";
+
 /** Who's signed in. Key the app's data on `accountId` only, never on `email`, which can change. */
 export interface Session {
   /** The account ID (the ID token's `sub`): the same in every Questionable Focus app, and never reused. */
@@ -176,22 +178,6 @@ export function authService(settings: AuthServiceSettings) {
       }).toString();
       return signOut.href;
     },
-  };
-}
-
-type Endpoints = oauth.AuthorizationServer &
-  Required<Pick<oauth.AuthorizationServer, "authorization_endpoint" | "end_session_endpoint">>;
-
-/** The auth service's endpoints, at the fixed paths its PLAN 1.6 gives them, so no discovery request is needed. */
-function endpointsOf(issuer: string): Endpoints {
-  return {
-    issuer,
-    authorization_endpoint: `${issuer}/authorize`,
-    token_endpoint: `${issuer}/token`,
-    jwks_uri: `${issuer}/.well-known/jwks.json`,
-    revocation_endpoint: `${issuer}/revoke`,
-    end_session_endpoint: `${issuer}/sign-out`,
-    id_token_signing_alg_values_supported: ["ES256"],
   };
 }
 

@@ -1,3 +1,4 @@
+import { fromBase64Url, toBase64Url } from "./base64url.js";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 /** Changing what the cookies hold means changing this, so cookies in the old shape no longer open. */
@@ -60,14 +61,4 @@ function readCookie(request, name) {
             return value.join("=");
     }
     return undefined;
-}
-function toBase64Url(bytes) {
-    return btoa(String.fromCharCode(...bytes))
-        .replaceAll("+", "-")
-        .replaceAll("/", "_")
-        .replace(/=+$/, "");
-}
-function fromBase64Url(text) {
-    const binary = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }

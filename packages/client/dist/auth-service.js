@@ -1,5 +1,6 @@
 /** The client's requests to the auth service, and its checks of the answers, through `oauth4webapi`. */
 import * as oauth from "oauth4webapi";
+import { endpointsOf } from "./endpoints.js";
 export class SignInError extends Error {
     problem;
     constructor(problem, message) {
@@ -107,18 +108,6 @@ export function authService(settings) {
             }).toString();
             return signOut.href;
         },
-    };
-}
-/** The auth service's endpoints, at the fixed paths its PLAN 1.6 gives them, so no discovery request is needed. */
-function endpointsOf(issuer) {
-    return {
-        issuer,
-        authorization_endpoint: `${issuer}/authorize`,
-        token_endpoint: `${issuer}/token`,
-        jwks_uri: `${issuer}/.well-known/jwks.json`,
-        revocation_endpoint: `${issuer}/revoke`,
-        end_session_endpoint: `${issuer}/sign-out`,
-        id_token_signing_alg_values_supported: ["ES256"],
     };
 }
 /** The `SignInError` an exchange's failure means, if it means one: anything else is the auth service's problem. */

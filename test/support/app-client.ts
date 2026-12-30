@@ -24,11 +24,13 @@ export function fakeAppAuth(options: Partial<AuthClientOptions> = {}) {
 export class FakeAppBrowser {
   readonly cookies = new CookieJar();
 
+  constructor(readonly origin = FAKE_APP_ORIGIN) {}
+
   request(pathOrUrl: string, init: RequestInit = {}): Request {
     const headers = new Headers(init.headers);
     const cookies = this.cookies.header();
     if (cookies) headers.set("Cookie", cookies);
-    return new Request(new URL(pathOrUrl, FAKE_APP_ORIGIN), { ...init, headers });
+    return new Request(new URL(pathOrUrl, this.origin), { ...init, headers });
   }
 
   /** Keeps the cookies a response (or a session check) sets or clears, and returns it. */

@@ -62,7 +62,7 @@ export default defineConfig({
   },
   test: {
     include: ["test/**/*.test.ts"],
-    globalSetup: ["test/global-setup.ts"],
+    globalSetup: ["test/global-setup.ts", "test/fake-issuer-setup.ts"],
     setupFiles: ["test/support/apply-migrations.ts"],
   },
 });
