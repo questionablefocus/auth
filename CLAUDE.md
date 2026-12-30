@@ -9,6 +9,7 @@
 ## Auth rules
 
 - Only this service talks to WorkOS. Apps talk to this service through the OIDC-shaped endpoints in `PLAN.md` 1.2.
+- Coding agents may use the WorkOS MCP server (`.mcp.json`) to manage WorkOS configuration, in a sandbox environment by default. Production changes need the user's explicit go-ahead. Never copy WorkOS data (user records, emails, IDs) into commits, PRs or issues: the repo is public.
 - Never redirect to a URL that isn't an exact match for a registered callback in the app registry. Never pass a free-form "return to" URL through this service.
 - Tokens, codes and session IDs are stored hashed. Cookies are `__Host-` prefixed, `HttpOnly`, `Secure`, `SameSite=Lax`.
 - Test against the WorkOS emulator (`@workos/emulate`), never hand-written mocks of the WorkOS API.

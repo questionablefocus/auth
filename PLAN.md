@@ -63,6 +63,7 @@ The auth service is a small **OpenID Connect–shaped identity provider** for ou
 - **SDK:** `@workos-inc/node` (12.x; supports Cloudflare Workers, confirmed in A1). Pinned and kept current by Dependabot.
 - **Webhooks / events** (later): `user.updated` and `user.deleted` keep our copy of name, email and picture current.
 - **Environments:** a WorkOS *staging* environment for PR previews and a *production* environment for `auth.questionablefocus.com`. Google and Microsoft OAuth credentials are configured in the WorkOS dashboard per environment.
+- **WorkOS MCP server for coding agents.** `.mcp.json` registers `https://mcp.workos.com/mcp` so Claude Code can read and change WorkOS dashboard data (organizations, connections, users, branding and more) as the signed-in person, with their WorkOS role. Each person signs in with their own WorkOS account through `/mcp`. It defaults to a sandbox environment and only touches production when told to. It can't create or rotate API keys, client secrets or signing certificates, and strips secrets from its responses. It's a development tool only: the running service talks to WorkOS through the SDK.
 
 ### 1.4 Architecture on Cloudflare
 
@@ -183,3 +184,4 @@ None right now: Q1–Q6 are answered (see the decisions log).
 | — | **Design review fixes** (thermo-nuclear review of this plan): sign-ins bound to the browser (`pending_sign_ins`), a "Check your email" step for WorkOS email verification, accounts matched by WorkOS user ID only, per-environment callback allowlists, "Not you?" after app sign-out, ≤15-minute app session checks, atomic code redemption, `frame-ancestors 'none'`. | 2026-12-30 |
 | Q5 | **Signed in for 400 days on the auth service** (the browser cookie maximum) **and 30 days rolling per app**, with apps checking back with the auth service at least every 15 minutes. | 2026-12-30 |
 | Q6 | **Previews:** the auth service's own PR previews use WorkOS staging. App previews (hiking, dailies) sign in against a preview auth deployment that accepts only callback hosts pinned to that app's previews, with its own secrets and signing key. | 2026-12-30 |
+| — | **WorkOS MCP server in the repo** (`.mcp.json`, project scope) so coding agents can manage WorkOS configuration with each person's own WorkOS sign-in. Sandbox by default; production changes need the user's explicit go-ahead. | 2026-12-30 |
