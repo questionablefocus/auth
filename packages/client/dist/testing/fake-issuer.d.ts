@@ -1,14 +1,10 @@
-/**
- * A fake auth service for apps' tests, so they needn't run the real one and the WorkOS emulator. It serves the same
- * endpoints at the same paths (discovery, JWKS, `/authorize`, `/token`, `/revoke`, `/sign-out`), signs ID tokens with
- * a key it makes for itself, and signs in a test person without asking. A `fetch` handler of Web APIs only, so it runs
- * in Node (see `./node.ts`, for Playwright and Vitest's global setup) or in a Worker. Never deploy it: anyone can sign
- * in as anyone.
- */
 export interface FakeIssuerApp {
     clientId: string;
     clientSecret: string;
-    /** The app's callback URLs, matched exactly, as the auth service's registry does. */
+    /**
+     * The app's callback URLs, matched exactly, as the auth service's registry does. "Sign out of all apps" may go back
+     * to the home page (`/`) of any of them.
+     */
     redirectUris: string[];
 }
 /** Someone the fake issuer signs in. */
@@ -16,21 +12,25 @@ export interface TestPerson {
     email: string;
     /** Defaults to a ULID-shaped ID made from the email, so the same person always gets the same account. */
     accountId?: string;
-    name?: string | null;
-    picture?: string | null;
+    name?: string;
+    picture?: string;
+    /** Defaults to true. */
     emailVerified?: boolean;
 }
 export interface FakeIssuerOptions {
-    /** The origin it's reached at, such as `http://localhost:4199`: the `issuer` the client is given. */
+    /**
+     * The origin it's reached at, such as `http://localhost:4199`: the `issuer` the client is given. Only `localhost`,
+     * loopback addresses and the reserved `.test`, `.localhost` and `.example` domains.
+     */
     issuer: string;
     apps: FakeIssuerApp[];
-    /** Who `/authorize` signs in, unless its `login_hint` names someone else (by email). */
+    /** Who `/authorize` signs in, unless its `login_hint` names someone else (by email). Defaults to "Test Person". */
     person?: TestPerson;
 }
 export interface FakeIssuer {
     readonly issuer: string;
     fetch(request: Request): Promise<Response>;
-    /** Ends every session, as "Sign out of all apps" does: apps find out at their next refresh. */
+    /** Ends every app session it has issued, for every browser and person. */
     signOutEverywhere(): void;
 }
 export declare function createFakeIssuer(options: FakeIssuerOptions): FakeIssuer;

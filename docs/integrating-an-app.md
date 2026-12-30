@@ -211,39 +211,61 @@ Hiking keeps rendered pages in the edge cache for everyone (`workers/page-cache.
 
 ## Testing the app
 
-App tests don't need this auth service or the WorkOS emulator: the client's testing kit has a fake auth service, `@questionablefocus/auth-client/testing`. It serves the same endpoints at the same paths, makes its own signing key, and signs a test person in without asking. It keeps everything in memory, for as long as it runs. Never let a deployed app reach one: anyone could sign in as anyone.
+App tests don't need this auth service or the WorkOS emulator: the client's testing kit has a fake auth service, `@questionablefocus/auth-client/testing`. It serves the endpoints the client uses, at the same paths, makes its own signing key, and signs a test person in without asking. It keeps everything in memory, for as long as it runs. It refuses to run anywhere but `localhost`, loopback addresses and the `.test`, `.localhost` and `.example` domains: anyone can sign in to it as anyone.
 
 - `createFakeIssuer({ issuer, apps, person? })` returns `{ issuer, fetch(request), signOutEverywhere() }`, Web APIs only.
-- `startFakeIssuer({ apps, person?, port? })`, from `@questionablefocus/auth-client/testing/node`, runs it on `http://localhost:<port>` (any free port by default), with `close()`.
+- `startFakeIssuer({ apps, person?, port? })`, from `@questionablefocus/auth-client/testing/node`, runs it on `http://localhost:<port>` (any free port by default, on both `127.0.0.1` and `::1`), with `close()`.
 
-`apps` lists `{ clientId, clientSecret, redirectUris }`, the callbacks matched exactly, like the registry. It signs in `person` (`{ email, name?, picture?, emailVerified?, accountId? }`; by default "Test Person", `test-person@example.com`), or whoever an `/authorize` request's `login_hint` names by email. Each email always gets the same ULID-shaped account ID. Like the real service it checks client secrets and PKCE, uses each code once, rotates refresh tokens (with the 30-second grace for concurrent refreshes) and revokes at `/revoke`. Unlike it, it never shows a "Continue as …" page, has no invite-only apps or rate limits, and its `/sign-out` signs everyone out at once and goes straight back. `signOutEverywhere()` does the same from the test.
+`apps` lists `{ clientId, clientSecret, redirectUris }`, the callbacks matched exactly, like the registry; "Sign out of all apps" may go back to the home page (`/`) of any of them. It signs in `person` (`{ email, name?, picture?, emailVerified?, accountId? }`; by default "Test Person", `test-person@example.com`), or whoever an `/authorize` request's `login_hint` names by email. Each email always gets the same ULID-shaped account ID.
 
-**Vitest in workerd.** Start it in Node from a global setup and bind its URL as `AUTH_ISSUER`, as this repo does for the WorkOS emulator (`test/fake-issuer-setup.ts` and `test/fake-issuer.test.ts` here do exactly this):
+Like the real service, it checks client secrets and PKCE, uses each code once, rotates refresh tokens (with the 30-second grace for concurrent refreshes, and reuse ending the session), and `/revoke` ends the whole app session. Its `/sign-out` signs out only the browser that follows it (it sets its own cookie at `/authorize`), so tests sharing one fake don't sign each other out. Unlike the real service, it never shows a "Continue as …" page, has no invite-only apps or rate limits, signs out without asking, has no `/userinfo`, and checks only what the shared client relies on, so it's not a test of other OIDC libraries. `signOutEverywhere()` ends every session it has issued, for every test sharing it: use it only where nothing runs alongside.
+
+**Vitest in workerd.** Start it in Node from a global setup and bind its URL as `AUTH_ISSUER`, as this repo binds the WorkOS emulator (`test/fake-issuer-setup.ts` here starts it the same way):
 
 ```ts
-// test/fake-issuer-setup.ts (listed in vitest.config.ts's globalSetup)
+// test/fake-issuer-app.ts: no Node imports, so the tests can use it too
+export const TEST_APP = {
+  clientId: "dailies",
+  clientSecret: "dailies-secret-for-the-tests-only-0123456789",
+  redirectUris: ["https://dailies.test/auth/callback"],
+};
+```
+
+```ts
+// test/fake-issuer-setup.ts, listed in vitest.config.ts's globalSetup
 import { startFakeIssuer } from "@questionablefocus/auth-client/testing/node";
 import type { TestProject } from "vitest/node";
 
-export const TEST_CLIENT_SECRET = "dailies-secret-for-the-tests-only-0123456789";
+import { TEST_APP } from "./fake-issuer-app";
 
 export default async function startTheFakeIssuer(project: TestProject) {
-  const fakeIssuer = await startFakeIssuer({
-    apps: [{ clientId: "dailies", clientSecret: TEST_CLIENT_SECRET, redirectUris: ["https://dailies.test/auth/callback"] }],
-  });
+  const fakeIssuer = await startFakeIssuer({ apps: [TEST_APP] });
   project.provide("fakeIssuerUrl", fakeIssuer.issuer);
   return () => fakeIssuer.close();
 }
 ```
 
 ```ts
+// test/provided-context.d.ts
+import "vitest";
+
+declare module "vitest" {
+  export interface ProvidedContext {
+    fakeIssuerUrl: string;
+  }
+}
+```
+
+```ts
 // vitest.config.ts
+import { TEST_APP } from "./test/fake-issuer-app";
+
 cloudflareTest(async ({ inject }) => ({
-  miniflare: { bindings: { AUTH_ISSUER: inject("fakeIssuerUrl"), DAILIES_CLIENT_SECRET: TEST_CLIENT_SECRET } },
+  miniflare: { bindings: { AUTH_ISSUER: inject("fakeIssuerUrl"), DAILIES_CLIENT_SECRET: TEST_APP.clientSecret } },
 }));
 ```
 
-A test then plays the browser: it requests `/auth/sign-in` from the Worker, follows the redirect to the fake issuer with `fetch(location, { redirect: "manual" })` (adding `login_hint` to choose who signs in), and requests the callback it's sent back to with the sign-in cookie. The callback URL comes from the request's origin, so register the origin the tests use (`https://dailies.test` above). To sign everyone out from a test in workerd, fetch the client's `signOutOfAllAppsUrl`.
+A test then plays the browser: it requests `/auth/sign-in` from the Worker, follows the redirect to the fake issuer with `fetch(location, { redirect: "manual" })` (adding `login_hint` to choose who signs in), and requests the callback it's sent back to with the sign-in cookie. The callback URL comes from the request's origin, so register the origin the tests use (`https://dailies.test` above). To test "Sign out of all apps", fetch the client's `signOutOfAllAppsUrl` with the `fake_issuer_session` cookie the fake set at `/authorize`.
 
 **Playwright.** Run it as one of the `webServer`s, from a small script, and point the app at it (`AUTH_ISSUER=http://localhost:4181` in the `.dev.vars` the test server reads):
 
@@ -257,13 +279,14 @@ await startFakeIssuer({
 });
 ```
 
-To sign in as someone else in one test, add `login_hint` on the way:
+To sign in as someone else in one test, add `login_hint` to the app's redirect to the fake. (Routing the fake's `/authorize` itself doesn't work: Playwright only routes the first URL of a redirect chain, and `/authorize` is reached through the app's redirect.)
 
 ```ts
-await page.route("http://localhost:4181/authorize?*", (route) => {
-  const url = new URL(route.request().url());
-  url.searchParams.set("login_hint", "ada@example.com");
-  return route.continue({ url: url.href });
+await page.route("http://localhost:4180/auth/sign-in*", async (route) => {
+  const response = await route.fetch({ maxRedirects: 0 });
+  const location = new URL(response.headers()["location"] ?? "");
+  location.searchParams.set("login_hint", "ada@example.com");
+  await route.fulfill({ response, headers: { ...response.headers(), location: location.href } });
 });
 ```
 
