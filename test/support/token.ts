@@ -78,3 +78,44 @@ export async function verifiedIdToken(idToken: string) {
   );
   return { claims: payload, header: protectedHeader };
 }
+
+/** What /token returns (RFC 6749 5.1). */
+export interface TokenResponse {
+  access_token: string;
+  id_token: string;
+  token_type: string;
+  expires_in: number;
+  refresh_token: string;
+}
+
+/**
+ * Signs `user` in to the fake app, in a new browser, and redeems the code as the app's server would. Returns its tokens
+ * and the browser, still signed in to the auth service.
+ */
+export async function tokensForFakeApp(
+  user: User,
+  parameters: Record<string, string | null> = {},
+): Promise<{ tokens: TokenResponse; browser: TestBrowser }> {
+  const { code, link, browser } = await codeForFakeApp(user, parameters);
+  const response = await postToToken(tokenRequestFields(code, link));
+  if (response.status !== 200) throw new Error(`/token answered ${response.status}`);
+  return { tokens: await response.json<TokenResponse>(), browser };
+}
+
+/** The fake app's server refreshing its app session with `refreshToken`, authenticating as `client`. */
+export async function postRefresh(
+  refreshToken: string,
+  client?: { id: string; secret: string } | null,
+): Promise<Response> {
+  return postToToken({ grant_type: "refresh_token", refresh_token: refreshToken }, client);
+}
+
+/** The fake app's server revoking `token` at /revoke (RFC 7009), authenticating with HTTP Basic as `client`. */
+export async function postToRevoke(
+  fields: Record<string, string>,
+  client: { id: string; secret: string } | null = { id: FAKE_APP.id, secret: FAKE_APP_SECRET },
+): Promise<Response> {
+  const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
+  if (client) headers.set("Authorization", `Basic ${btoa(`${client.id}:${client.secret}`)}`);
+  return exports.default.fetch(`${TEST_ORIGIN}/revoke`, { method: "POST", headers, body: new URLSearchParams(fields) });
+}

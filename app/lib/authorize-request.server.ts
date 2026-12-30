@@ -123,7 +123,7 @@ function singleValuedParameters(search: URLSearchParams): Partial<Record<Authori
   return parameters;
 }
 
-function isSupportedScope(scope: string): boolean {
+export function isSupportedScope(scope: string): boolean {
   const scopes = scope.split(" ");
   return scopes.includes("openid") && scopes.every((each) => SUPPORTED_SCOPES.has(each));
 }

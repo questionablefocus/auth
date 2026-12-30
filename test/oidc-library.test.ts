@@ -14,7 +14,7 @@ const throughTheWorker = {
 };
 
 describe("a standard OIDC client library (oauth4webapi, which openid-client and Auth.js build on)", () => {
-  it("discovers the service, signs a person in with PKCE, and reads /userinfo", async () => {
+  it("discovers the service, signs a person in with PKCE, reads /userinfo, refreshes and signs out", async () => {
     const ada = await seedWorkOSUser({
       email: "ada@example.com",
       firstName: "Ada",
@@ -65,7 +65,40 @@ describe("a standard OIDC client library (oauth4webapi, which openid-client and 
       await oauth.userInfoRequest(server, client, tokens.access_token, throughTheWorker),
     );
 
+    const clientAuthentication = oauth.ClientSecretBasic(FAKE_APP_SECRET);
+    const refreshed = await oauth.processRefreshTokenResponse(
+      server,
+      client,
+      await oauth.refreshTokenGrantRequest(
+        server,
+        client,
+        clientAuthentication,
+        tokens.refresh_token ?? "",
+        throughTheWorker,
+      ),
+    );
+    await oauth.processRevocationResponse(
+      await oauth.revocationRequest(
+        server,
+        client,
+        clientAuthentication,
+        refreshed.refresh_token ?? "",
+        throughTheWorker,
+      ),
+    );
+    const afterSignOut = oauth.refreshTokenGrantRequest(
+      server,
+      client,
+      clientAuthentication,
+      refreshed.refresh_token ?? "",
+      throughTheWorker,
+    );
+
     expect(idTokenClaims).toMatchObject({ iss: TEST_ORIGIN, aud: FAKE_APP.id, email: ada.email, nonce });
     expect(userInfo).toMatchObject({ sub: idTokenClaims?.sub, email: ada.email, name: "Ada Lovelace" });
+    expect(oauth.getValidatedIdTokenClaims(refreshed)).toMatchObject({ sub: idTokenClaims?.sub, email: ada.email });
+    await expect(oauth.processRefreshTokenResponse(server, client, await afterSignOut)).rejects.toMatchObject({
+      error: "invalid_grant",
+    });
   });
 });

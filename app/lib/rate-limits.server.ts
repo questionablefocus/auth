@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { data } from "react-router";
 
 /** The sign-in endpoints, each limited separately per sender (PLAN 1.4). */
-type SignInEndpoint = "sign-in" | "authorize" | "callback" | "check-email" | "token" | "userinfo";
+type SignInEndpoint = "sign-in" | "authorize" | "callback" | "check-email" | "token" | "revoke" | "userinfo";
 
 /**
  * Whether the request's sender is still within this minute's requests to `endpoint`. Social-only sign-in leaves
