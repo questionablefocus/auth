@@ -40,6 +40,15 @@ describe("redeeming a code", () => {
 
     await expectInvalidGrant(await postRefresh(refresh_token));
   });
+
+  it("by another app revokes nothing", async () => {
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+    const { refresh_token } = await (await postToToken(tokenRequestFields(code, link))).json<TokenResponse>();
+
+    await postToToken(tokenRequestFields(code, link), INVITE_ONLY_APP);
+
+    expect((await postRefresh(refresh_token)).status).toBe(200);
+  });
 });
 
 describe("refreshing", () => {
@@ -157,6 +166,14 @@ describe("a refresh checks again, and revokes the app session, when", () => {
     await expectInvalidGrant(await postRefresh(tokens.refresh_token));
   });
 
+  it("the person has signed out, even for a second request refreshing within 30 seconds", async () => {
+    const { tokens, browser } = await tokensForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+    await postRefresh(tokens.refresh_token);
+    await browser.post("/sign-out", { csrf: await hiddenFieldValue(await browser.get("/"), "csrf") });
+
+    await expectInvalidGrant(await postRefresh(tokens.refresh_token));
+  });
+
   it("the account no longer exists", async () => {
     const ada = await seedWorkOSUser({ email: "ada@example.com" });
     const { tokens } = await tokensForFakeApp(ada);
@@ -191,6 +208,15 @@ describe("/revoke", () => {
     const response = await postToRevoke({ token: current, token_type_hint: "refresh_token" });
 
     expect(response.status).toBe(200);
+    await expectInvalidGrant(await postRefresh(current));
+  });
+
+  it("signs the app out given any token from its app session, such as one it has since replaced", async () => {
+    const { tokens } = await tokensForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+    const { refresh_token: current } = await (await postRefresh(tokens.refresh_token)).json<TokenResponse>();
+
+    await postToRevoke({ token: tokens.refresh_token });
+
     await expectInvalidGrant(await postRefresh(current));
   });
 

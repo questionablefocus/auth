@@ -1,10 +1,9 @@
+import { CLIENT_AUTHENTICATION_METHODS } from "~/lib/app-server-requests.server";
 import { issuerOf } from "~/lib/app-tokens.server";
 import { SUPPORTED_SCOPES } from "~/lib/authorize-request.server";
 import { SIGNING_ALGORITHM } from "~/lib/signing-keys.server";
 
 import type { Route } from "./+types/well-known.openid-configuration";
-
-const CLIENT_AUTHENTICATION_METHODS = ["client_secret_basic", "client_secret_post"];
 
 /** OpenID Connect discovery: what an app's OIDC client library needs to sign in here. */
 export function loader({ request }: Route.LoaderArgs) {

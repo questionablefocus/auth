@@ -6,17 +6,18 @@
 -- previous_refresh_token_hash and when (rotated_at). Presenting the previous token again within 30 seconds (two of the
 -- app's requests refreshing at once) gets the same new token back, from sealed_successor: the new token encrypted with
 -- a key derived from the previous one, so it can only be read by someone presenting that token, and never from the
--- database alone. Any other retired token is a reuse, and revokes the family (PLAN 1.8).
+-- database alone; it's cleared once those 30 seconds have passed. Any other retired token is a reuse, and revokes the
+-- family (PLAN 1.8).
 --
 -- session_id is the auth session the app session came from: when it's revoked or expires, so is the app session.
--- authorization_code_id is the code that started it, so a replayed code revokes it (RFC 6749 4.1.2). It isn't a foreign
--- key, because codes are deleted a day after they expire.
+-- authorization_code_hash is the code that started it, so a replayed code revokes it (RFC 6749 4.1.2), even after the
+-- code's own row is deleted, a day after it expires.
 CREATE TABLE app_sessions (
   id TEXT PRIMARY KEY,
   app_id TEXT NOT NULL,
   account_id TEXT NOT NULL REFERENCES accounts (id),
   session_id TEXT NOT NULL REFERENCES sessions (id),
-  authorization_code_id TEXT NOT NULL UNIQUE,
+  authorization_code_hash TEXT NOT NULL UNIQUE,
   refresh_token_hash TEXT NOT NULL,
   previous_refresh_token_hash TEXT,
   sealed_successor TEXT,
@@ -29,3 +30,4 @@ CREATE TABLE app_sessions (
 
 CREATE INDEX app_sessions_session_id ON app_sessions (session_id);
 CREATE INDEX app_sessions_expires_at ON app_sessions (expires_at);
+CREATE INDEX app_sessions_sealed_successor_rotated_at ON app_sessions (rotated_at) WHERE sealed_successor IS NOT NULL;

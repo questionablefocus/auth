@@ -46,17 +46,23 @@ export function tokenRequestFields(
   return Object.fromEntries(Object.entries(allFields).filter((entry): entry is [string, string] => entry[1] !== null));
 }
 
-/** POSTs to /token, authenticating with HTTP Basic as `client` unless it's null. */
-export async function postToToken(
-  fields: Record<string, string>,
-  client: { id: string; secret: string } | null = { id: FAKE_APP.id, secret: FAKE_APP_SECRET },
-): Promise<Response> {
+/** An app's server, authenticated as `client` with HTTP Basic (unless it's null). */
+type AppClient = { id: string; secret: string } | null;
+
+const FAKE_APP_CLIENT: AppClient = { id: FAKE_APP.id, secret: FAKE_APP_SECRET };
+
+/** POSTs `fields` to /token, as `client`. */
+export async function postToToken(fields: Record<string, string>, client = FAKE_APP_CLIENT): Promise<Response> {
+  return postAsApp("/token", fields, client);
+}
+
+async function postAsApp(path: string, fields: Record<string, string>, client: AppClient): Promise<Response> {
   const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
   if (client) {
     const credentials = `${encodeURIComponent(client.id)}:${encodeURIComponent(client.secret)}`;
     headers.set("Authorization", `Basic ${btoa(credentials)}`);
   }
-  return exports.default.fetch(`${TEST_ORIGIN}/token`, { method: "POST", headers, body: new URLSearchParams(fields) });
+  return exports.default.fetch(`${TEST_ORIGIN}${path}`, { method: "POST", headers, body: new URLSearchParams(fields) });
 }
 
 /**
@@ -102,20 +108,12 @@ export async function tokensForFakeApp(
   return { tokens: await response.json<TokenResponse>(), browser };
 }
 
-/** The fake app's server refreshing its app session with `refreshToken`, authenticating as `client`. */
-export async function postRefresh(
-  refreshToken: string,
-  client?: { id: string; secret: string } | null,
-): Promise<Response> {
+/** The app's server refreshing its app session with `refreshToken`, as `client`. */
+export async function postRefresh(refreshToken: string, client = FAKE_APP_CLIENT): Promise<Response> {
   return postToToken({ grant_type: "refresh_token", refresh_token: refreshToken }, client);
 }
 
-/** The fake app's server revoking `token` at /revoke (RFC 7009), authenticating with HTTP Basic as `client`. */
-export async function postToRevoke(
-  fields: Record<string, string>,
-  client: { id: string; secret: string } | null = { id: FAKE_APP.id, secret: FAKE_APP_SECRET },
-): Promise<Response> {
-  const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
-  if (client) headers.set("Authorization", `Basic ${btoa(`${client.id}:${client.secret}`)}`);
-  return exports.default.fetch(`${TEST_ORIGIN}/revoke`, { method: "POST", headers, body: new URLSearchParams(fields) });
+/** The app's server revoking a token at /revoke (RFC 7009), as `client`. */
+export async function postToRevoke(fields: Record<string, string>, client = FAKE_APP_CLIENT): Promise<Response> {
+  return postAsApp("/revoke", fields, client);
 }

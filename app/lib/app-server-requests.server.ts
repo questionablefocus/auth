@@ -3,36 +3,38 @@ import { env } from "cloudflare:workers";
 import { appEnvironmentFrom, findApp, type RegisteredApp } from "~/apps";
 
 import { appSignInEnv } from "./app-sign-in-env.server";
+import { oauthErrorResponse } from "./oauth-errors.server";
+import { isWithinSignInRateLimit } from "./rate-limits.server";
 import { tokensMatch } from "./tokens.server";
 
-type OAuthError =
-  | "invalid_request"
-  | "invalid_client"
-  | "invalid_grant"
-  | "invalid_scope"
-  | "unsupported_grant_type"
-  | "server_error";
+/** How an app's server authenticates to /token and /revoke, as discovery advertises. */
+export const CLIENT_AUTHENTICATION_METHODS = ["client_secret_basic", "client_secret_post"];
 
-/** An OAuth error response (RFC 6749 5.2). A client that failed to authenticate is told how to (401). */
-export function oauthError(error: OAuthError, description: string, status = 400, headers: HeadersInit = {}): Response {
-  const responseHeaders = new Headers(headers);
-  if (error === "invalid_client") responseHeaders.set("WWW-Authenticate", 'Basic realm="auth"');
-  return Response.json({ error, error_description: description }, { status, headers: responseHeaders });
-}
+type AppServerEndpoint = "token" | "revoke";
 
 /**
- * An app's server's request to /token or /revoke: its form, and the registered app it authenticated as. Refused unless
- * the body is a form naming each parameter once (RFC 6749 3.2) and the app authenticates.
+ * Answers a request from an app's server to /token or /revoke: a POST, within the rate limit, whose body is a form
+ * naming each parameter once (RFC 6749 3.2), from a registered app that authenticates. Then `respond` decides.
  */
-export async function authenticatedAppRequest(
+export async function respondToAppServer(
   request: Request,
-): Promise<{ form: FormData; app: RegisteredApp } | { refusal: Response }> {
+  endpoint: AppServerEndpoint,
+  respond: (form: FormData, app: RegisteredApp) => Promise<Response>,
+): Promise<Response> {
+  if (request.method !== "POST") return methodNotAllowed();
+  if (!(await isWithinSignInRateLimit(request, endpoint))) {
+    return oauthErrorResponse("invalid_request", "Too many requests from here just now. Try again in a minute.", 429);
+  }
   const form = await singleValuedForm(request);
   if (!form) {
-    return { refusal: oauthError("invalid_request", "Send each parameter once, as application/x-www-form-urlencoded") };
+    return oauthErrorResponse("invalid_request", "Send each parameter once, as application/x-www-form-urlencoded");
   }
   const client = await authenticateClient(request, form);
-  return "refusal" in client ? client : { form, app: client.app };
+  return "refusal" in client ? client.refusal : respond(form, client.app);
+}
+
+export function methodNotAllowed(): Response {
+  return oauthErrorResponse("invalid_request", "Use POST", 405, { Allow: "POST" });
 }
 
 async function singleValuedForm(request: Request): Promise<FormData | null> {
@@ -57,19 +59,19 @@ async function authenticateClient(
 ): Promise<{ app: RegisteredApp } | { refusal: Response }> {
   const credentials = clientCredentialsOf(request, form);
   if (credentials.outcome === "conflicting") {
-    return { refusal: oauthError("invalid_request", "Authenticate the client one way, naming one client") };
+    return { refusal: oauthErrorResponse("invalid_request", "Authenticate the client one way, naming one client") };
   }
   const app =
     credentials.outcome === "found" ? findApp(credentials.clientId, appEnvironmentFrom(env.APP_ENVIRONMENT)) : null;
   if (credentials.outcome === "missing" || !app)
-    return { refusal: oauthError("invalid_client", "Unknown client", 401) };
+    return { refusal: oauthErrorResponse("invalid_client", "Unknown client", 401) };
   const expectedSecret = appSignInEnv[app.clientSecretName];
   if (!expectedSecret) {
     console.error(`${app.clientSecretName} isn't set, so ${app.id} can't sign in`);
-    return { refusal: oauthError("server_error", `${app.name} can't sign in yet`, 503) };
+    return { refusal: oauthErrorResponse("server_error", `${app.name} can't sign in yet`, 503) };
   }
   if (!(await tokensMatch(expectedSecret, credentials.clientSecret))) {
-    return { refusal: oauthError("invalid_client", "Client authentication failed", 401) };
+    return { refusal: oauthErrorResponse("invalid_client", "Client authentication failed", 401) };
   }
   return { app };
 }

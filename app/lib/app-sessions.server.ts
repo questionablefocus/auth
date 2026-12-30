@@ -1,7 +1,11 @@
 import { env } from "cloudflare:workers";
 
-import { base64Url, bytesFromBase64Url, newToken, sha256Hex } from "./tokens.server";
-import { newUlid } from "./ulid.server";
+import type { RegisteredApp } from "~/apps";
+
+import { mayUseApp } from "./app-sign-ins.server";
+import { liveSession, type SignedInSession } from "./sessions.server";
+import { isWellFormedToken, newToken, sealWithToken, sha256Hex, unsealWithToken } from "./tokens.server";
+import { isUlid, newUlid } from "./ulid.server";
 
 /** An app stays signed in for 30 days from its last refresh (PLAN Q5). */
 const APP_SESSION_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
@@ -9,43 +13,29 @@ const APP_SESSION_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
 const EXPIRED_APP_SESSION_RETENTION_SECONDS = 24 * 60 * 60;
 /** Two of an app's requests refreshing with the same token this close together both get the same new token. */
 const CONCURRENT_REFRESH_SECONDS = 30;
-/** `<app session ID>.<256-bit secret>`: the ULID names the token's family, so even a retired token finds it. */
-const REFRESH_TOKEN_PATTERN = /^([0-9A-HJKMNP-TV-Z]{26})\.[A-Za-z0-9_-]{43}$/;
-
-/** An app session a refresh token was good for, and the refresh token that replaces it. */
-export interface RefreshedAppSession {
-  appSessionId: string;
-  accountId: string;
-  sessionId: string;
-  refreshToken: string;
-}
 
 /**
  * Starts an app session for a code just redeemed at /token, in the auth session the code was issued in, and returns
  * its first refresh token. Clears out long-expired app sessions in the same write.
  */
-export async function startAppSession(started: {
-  appId: string;
-  accountId: string;
-  sessionId: string;
-  authorizationCodeId: string;
-}): Promise<string> {
+export async function startAppSession(app: RegisteredApp, session: SignedInSession, code: string): Promise<string> {
   const appSessionId = newUlid();
   const refreshToken = newRefreshToken(appSessionId);
   const now = new Date();
   const longExpired = new Date(now.getTime() - EXPIRED_APP_SESSION_RETENTION_SECONDS * 1000);
   await env.CORE_DB.batch([
     env.CORE_DB.prepare("DELETE FROM app_sessions WHERE expires_at <= ?").bind(longExpired.toISOString()),
+    clearSealedSuccessorsAfterGrace(now),
     env.CORE_DB.prepare(
-      `INSERT INTO app_sessions (id, app_id, account_id, session_id, authorization_code_id, refresh_token_hash,
+      `INSERT INTO app_sessions (id, app_id, account_id, session_id, authorization_code_hash, refresh_token_hash,
                                  created_at, last_refreshed_at, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       appSessionId,
-      started.appId,
-      started.accountId,
-      started.sessionId,
-      started.authorizationCodeId,
+      app.id,
+      session.accountId,
+      session.sessionId,
+      await sha256Hex(code),
       await sha256Hex(refreshToken),
       now.toISOString(),
       now.toISOString(),
@@ -56,26 +46,67 @@ export async function startAppSession(started: {
 }
 
 /**
- * Refreshes `appId`'s app session with `refreshToken`, replacing the token (PLAN 1.8): the current token is taken once,
- * in one atomic update on D1's primary, which also extends the session for another 30 days. The token it replaced,
- * presented again within 30 seconds, gets the same new token back. Any other token from the family is a reuse, so the
- * family is revoked. Null when the token refreshes nothing.
+ * Refreshes `app`'s app session with `refreshToken` (PLAN 1.2, "Changes reach apps quickly"; 1.8). The current token
+ * is replaced, and the session extended for 30 days; the token it just replaced, presented again within 30 seconds,
+ * gets the same new token. Then it checks again that the account exists, the auth session the app session came from
+ * is live and the app still allows the account (Q1). Any other token from the family (a reuse), or a failed check,
+ * revokes the app session. Returns the auth session and the new refresh token, or null.
  */
-export async function refreshAppSession(refreshToken: string, appId: string): Promise<RefreshedAppSession | null> {
-  const appSessionId = REFRESH_TOKEN_PATTERN.exec(refreshToken)?.[1];
+export async function refreshAppSession(
+  refreshToken: string,
+  app: RegisteredApp,
+): Promise<{ session: SignedInSession; refreshToken: string } | null> {
+  const appSessionId = appSessionIdOf(refreshToken);
   if (!appSessionId) return null;
+  const refreshed =
+    (await rotate(appSessionId, app.id, refreshToken)) ?? (await concurrentRefresh(appSessionId, app.id, refreshToken));
+  const session = refreshed && (await liveSession(refreshed.sessionId, refreshed.accountId));
+  if (!refreshed || !session || !(await mayUseApp(app, session.accountId))) {
+    await revokeAppSession(appSessionId, app.id);
+    return null;
+  }
+  return { session, refreshToken: refreshed.refreshToken };
+}
+
+/** Revokes `appId`'s app session that `refreshToken` was issued in, as the app signing out (RFC 7009). */
+export async function revokeAppSessionOf(refreshToken: string, appId: string): Promise<void> {
+  const appSessionId = appSessionIdOf(refreshToken);
+  if (appSessionId) await revokeAppSession(appSessionId, appId);
+}
+
+/** Revokes the app session `appId` started with an authorization code it has now replayed (RFC 6749 4.1.2). */
+export async function revokeAppSessionStartedBy(code: string, appId: string): Promise<void> {
+  await env.CORE_DB.prepare(
+    "UPDATE app_sessions SET revoked_at = ? WHERE authorization_code_hash = ? AND app_id = ? AND revoked_at IS NULL",
+  )
+    .bind(new Date().toISOString(), await sha256Hex(code), appId)
+    .run();
+}
+
+interface RefreshedAppSession {
+  accountId: string;
+  sessionId: string;
+  refreshToken: string;
+}
+
+/**
+ * Takes the current token once, replacing it, in one atomic update on D1's primary. The new token is kept sealed with
+ * the old one, for a concurrent refresh to read back.
+ */
+async function rotate(appSessionId: string, appId: string, refreshToken: string): Promise<RefreshedAppSession | null> {
   const successor = newRefreshToken(appSessionId);
   const now = new Date();
-  const rotated = await env.CORE_DB.prepare(
-    `UPDATE app_sessions
-     SET refresh_token_hash = ?, previous_refresh_token_hash = refresh_token_hash, sealed_successor = ?,
-         rotated_at = ?, last_refreshed_at = ?, expires_at = ?
-     WHERE id = ? AND app_id = ? AND refresh_token_hash = ? AND revoked_at IS NULL AND expires_at > ?
-     RETURNING account_id AS accountId, session_id AS sessionId`,
-  )
-    .bind(
+  const [, rotated] = await env.CORE_DB.batch<{ accountId: string; sessionId: string }>([
+    clearSealedSuccessorsAfterGrace(now),
+    env.CORE_DB.prepare(
+      `UPDATE app_sessions
+       SET refresh_token_hash = ?, previous_refresh_token_hash = refresh_token_hash, sealed_successor = ?,
+           rotated_at = ?, last_refreshed_at = ?, expires_at = ?
+       WHERE id = ? AND app_id = ? AND refresh_token_hash = ? AND revoked_at IS NULL AND expires_at > ?
+       RETURNING account_id AS accountId, session_id AS sessionId`,
+    ).bind(
       await sha256Hex(successor),
-      await sealSuccessor(successor, refreshToken),
+      await sealWithToken(successor, refreshToken),
       now.toISOString(),
       now.toISOString(),
       expiryFrom(now),
@@ -83,138 +114,61 @@ export async function refreshAppSession(refreshToken: string, appId: string): Pr
       appId,
       await sha256Hex(refreshToken),
       now.toISOString(),
-    )
-    .first<{ accountId: string; sessionId: string }>();
-  if (rotated) return { appSessionId, ...rotated, refreshToken: successor };
-  return concurrentRefreshOrReuse(appSessionId, appId, refreshToken);
+    ),
+  ]);
+  const row = rotated?.results[0];
+  return row ? { ...row, refreshToken: successor } : null;
 }
 
-interface AppSessionRow {
-  appId: string;
-  accountId: string;
-  sessionId: string;
-  previousRefreshTokenHash: string | null;
-  sealedSuccessor: string | null;
-  rotatedAt: string | null;
-  expiresAt: string;
-  revokedAt: string | null;
-}
-
-/**
- * A token from a live family that isn't its current one: the token it just replaced, presented again by a second
- * request refreshing at the same time, gets the same new token; any other is a reuse, which revokes the family.
- */
-async function concurrentRefreshOrReuse(
+/** The new token, for the token it replaced presented again within 30 seconds: two requests refreshing at once. */
+async function concurrentRefresh(
   appSessionId: string,
   appId: string,
   refreshToken: string,
 ): Promise<RefreshedAppSession | null> {
-  const family = await env.CORE_DB.prepare(
-    `SELECT app_id AS appId, account_id AS accountId, session_id AS sessionId,
-            previous_refresh_token_hash AS previousRefreshTokenHash, sealed_successor AS sealedSuccessor,
-            rotated_at AS rotatedAt, expires_at AS expiresAt, revoked_at AS revokedAt
-     FROM app_sessions WHERE id = ?`,
-  )
-    .bind(appSessionId)
-    .first<AppSessionRow>();
   const now = new Date();
-  if (!family || family.appId !== appId || family.revokedAt || family.expiresAt <= now.toISOString()) return null;
-  const replacedRecently =
-    family.rotatedAt !== null &&
-    new Date(family.rotatedAt).getTime() > now.getTime() - CONCURRENT_REFRESH_SECONDS * 1000;
-  if (replacedRecently && family.previousRefreshTokenHash === (await sha256Hex(refreshToken))) {
-    const successor = await unsealSuccessor(family.sealedSuccessor, refreshToken);
-    if (successor)
-      return { appSessionId, accountId: family.accountId, sessionId: family.sessionId, refreshToken: successor };
-  }
-  await revokeAppSession(appSessionId);
-  return null;
-}
-
-export async function revokeAppSession(appSessionId: string): Promise<void> {
-  await env.CORE_DB.prepare("UPDATE app_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
-    .bind(new Date().toISOString(), appSessionId)
-    .run();
+  const row = await env.CORE_DB.prepare(
+    `SELECT account_id AS accountId, session_id AS sessionId, sealed_successor AS sealedSuccessor FROM app_sessions
+     WHERE id = ? AND app_id = ? AND previous_refresh_token_hash = ? AND sealed_successor IS NOT NULL
+       AND rotated_at > ? AND revoked_at IS NULL AND expires_at > ?`,
+  )
+    .bind(appSessionId, appId, await sha256Hex(refreshToken), graceStart(now), now.toISOString())
+    .first<{ accountId: string; sessionId: string; sealedSuccessor: string }>();
+  const successor = row && (await unsealWithToken(row.sealedSuccessor, refreshToken));
+  return row && successor ? { accountId: row.accountId, sessionId: row.sessionId, refreshToken: successor } : null;
 }
 
 /**
- * Revokes `appId`'s app session that `refreshToken` is current (or just replaced) in, as the app signing out (RFC
- * 7009). Anything else, including another app's token, revokes nothing and says nothing.
+ * Only `appId`, authenticated, can revoke its app sessions. Whichever of the family's tokens it presents, it revokes the
+ * family: `/token` can't tell an old token from a made-up one with the same ID, since only the last two are kept.
  */
-export async function revokeAppSessionByRefreshToken(refreshToken: string, appId: string): Promise<void> {
-  const appSessionId = REFRESH_TOKEN_PATTERN.exec(refreshToken)?.[1];
-  if (!appSessionId) return;
-  const tokenHash = await sha256Hex(refreshToken);
-  await env.CORE_DB.prepare(
-    `UPDATE app_sessions SET revoked_at = ?
-     WHERE id = ? AND app_id = ? AND ? IN (refresh_token_hash, previous_refresh_token_hash) AND revoked_at IS NULL`,
-  )
-    .bind(new Date().toISOString(), appSessionId, appId, tokenHash)
+async function revokeAppSession(appSessionId: string, appId: string): Promise<void> {
+  await env.CORE_DB.prepare("UPDATE app_sessions SET revoked_at = ? WHERE id = ? AND app_id = ? AND revoked_at IS NULL")
+    .bind(new Date().toISOString(), appSessionId, appId)
     .run();
 }
 
-/** Revokes the app session a replayed authorization code started, if `appId` redeemed it (RFC 6749 4.1.2). */
-export async function revokeAppSessionFromReplayedCode(code: string, appId: string): Promise<void> {
-  await env.CORE_DB.prepare(
-    `UPDATE app_sessions SET revoked_at = ?
-     WHERE app_id = ? AND revoked_at IS NULL
-       AND authorization_code_id IN (SELECT id FROM authorization_codes WHERE code_hash = ? AND used = 1)`,
-  )
-    .bind(new Date().toISOString(), appId, await sha256Hex(code))
-    .run();
+/** Sealed new tokens are only for the 30 seconds after a refresh, so they're cleared after that. */
+function clearSealedSuccessorsAfterGrace(now: Date): D1PreparedStatement {
+  return env.CORE_DB.prepare(
+    "UPDATE app_sessions SET sealed_successor = NULL WHERE sealed_successor IS NOT NULL AND rotated_at <= ?",
+  ).bind(graceStart(now));
 }
 
+/** `<app session ID>.<256-bit secret>`: the ID names the token's family, so even a retired token finds it. */
 function newRefreshToken(appSessionId: string): string {
   return `${appSessionId}.${newToken()}`;
 }
 
+function appSessionIdOf(refreshToken: string): string | null {
+  const [appSessionId = "", secret, ...rest] = refreshToken.split(".");
+  return isUlid(appSessionId) && isWellFormedToken(secret) && rest.length === 0 ? appSessionId : null;
+}
+
+function graceStart(now: Date): string {
+  return new Date(now.getTime() - CONCURRENT_REFRESH_SECONDS * 1000).toISOString();
+}
+
 function expiryFrom(now: Date): string {
   return new Date(now.getTime() + APP_SESSION_LIFETIME_SECONDS * 1000).toISOString();
-}
-
-/**
- * The new refresh token, encrypted (AES-GCM) with a key derived (HKDF) from the token it replaces, so only a request
- * presenting that token can read it back. The database holds neither token, only their hashes.
- */
-async function sealSuccessor(successor: string, replacedToken: string): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    await successorKey(replacedToken),
-    new TextEncoder().encode(successor),
-  );
-  return `${base64Url(iv)}.${base64Url(ciphertext)}`;
-}
-
-async function unsealSuccessor(sealed: string | null, replacedToken: string): Promise<string | null> {
-  const [iv, ciphertext] = (sealed ?? "").split(".").map((part) => bytesFromBase64Url(part));
-  if (!iv || !ciphertext) return null;
-  try {
-    const plaintext = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv },
-      await successorKey(replacedToken),
-      ciphertext,
-    );
-    return new TextDecoder().decode(plaintext);
-  } catch {
-    return null;
-  }
-}
-
-async function successorKey(replacedToken: string): Promise<CryptoKey> {
-  const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(replacedToken), "HKDF", false, [
-    "deriveKey",
-  ]);
-  return crypto.subtle.deriveKey(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt: new Uint8Array(),
-      info: new TextEncoder().encode("refresh token successor"),
-    },
-    material,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"],
-  );
 }
