@@ -1,0 +1,222 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.event.pull_request.number && format('ci-pull-request-{0}', github.event.pull_request.number) || format('ci-{0}', github.ref) }}
+  # Superseded PR runs are cancelled. Runs on main always finish, so production deploys never stop halfway.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  PRODUCTION_URL: https://auth.questionablefocus.com
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    # Pull requests decide which checks to run. Main only deploys: the PR ran the checks already.
+    outputs:
+      lint: ${{ steps.checks.outputs.lint }}
+      worker-tests: ${{ steps.checks.outputs.worker-tests }}
+      e2e: ${{ steps.checks.outputs.e2e }}
+      production: ${{ steps.deploy.outputs.production }}
+      playwright-version: ${{ steps.deploy.outputs.playwright-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Main compares with the commit production runs, which can be any earlier commit. The repo is small.
+          fetch-depth: 0
+      - id: checks
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # A file matches a filter when it matches one of its patterns and none of its "!" patterns.
+          predicate-quantifier: some-with-excludes
+          filters: |
+            ci: &ci
+              - .github/workflows/ci.yml
+              - .github/actions/**
+            app: &app
+              - app/**
+              - workers/**
+              - package.json
+              - pnpm-lock.yaml
+              - .nvmrc
+              - .dev.vars.example
+              - vite.config.ts
+              - react-router.config.ts
+              - tsconfig*.json
+              - wrangler.jsonc
+            lint:
+              - "**"
+              - "!**/*.md"
+              - "!docs/**"
+            worker-tests:
+              - *ci
+              - *app
+              - test/**
+              - vitest.config.ts
+            e2e:
+              - *ci
+              - *app
+              - e2e/**
+              - playwright.config.ts
+      - id: production-commit
+        name: Find the commit production runs
+        if: github.event_name == 'push'
+        run: |
+          commit=$(curl -fsS --max-time 10 "$PRODUCTION_URL/api/health" | jq -r '.commit // empty') || true
+          if [ -n "$commit" ] && git cat-file -e "$commit^{commit}" 2> /dev/null; then
+            echo "Production runs $commit."
+            echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Couldn't tell which commit production runs, so comparing with the previous commit on main."
+          fi
+      - id: deploy
+        if: github.event_name == 'push'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # Comparing with production's commit, not the previous push, also catches merges whose own run was
+          # superseded while another deploy ran, and deploys that failed.
+          base: ${{ steps.production-commit.outputs.commit || github.event.before }}
+          predicate-quantifier: some-with-excludes
+          filters: |
+            production:
+              - "**"
+              - "!**/*.md"
+              - "!docs/**"
+              - "!test/**"
+              - "!e2e/**"
+              - "!vitest.config.ts"
+              - "!playwright.config.ts"
+              - "!.github/dependabot.yml"
+            playwright-version:
+              - pnpm-lock.yaml
+              - .github/actions/playwright-browsers/**
+
+  lint:
+    name: Lint, format and typecheck
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm typecheck
+
+  test:
+    name: Worker tests
+    needs: changes
+    if: needs.changes.outputs.worker-tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm test
+
+  e2e:
+    name: End-to-end tests
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/playwright-browsers
+      - run: pnpm e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
+  ci-result:
+    name: CI result
+    needs: [changes, lint, test, e2e]
+    # Runs even when a check failed or the run was cancelled, so this one required check always reports.
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any check failed or was cancelled (skipped checks pass)
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS" > /dev/null
+
+  deploy-production:
+    name: Deploy to production
+    needs: changes
+    if: github.ref == 'refs/heads/main' && needs.changes.outputs.production == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    # CLOUDFLARE_API_TOKEN is only given to the steps that talk to Cloudflare, not to the setup or the build.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/require-cloudflare-token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - uses: ./.github/actions/setup
+      - run: pnpm build
+        env:
+          APP_COMMIT_SHA: ${{ github.sha }}
+      - run: pnpm exec wrangler deploy --tag "${GITHUB_SHA::7}" --message "Deploy ${GITHUB_SHA::7} from GitHub Actions"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - name: Check production reports the new commit
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            if curl -fsS "$PRODUCTION_URL/api/health" | jq -e --arg commit "$GITHUB_SHA" '.status == "ok" and .commit == $commit'; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$PRODUCTION_URL/api/health did not report commit $GITHUB_SHA"
+          exit 1
+
+  cache-playwright-browsers:
+    name: Cache the Playwright browser for PRs
+    needs: changes
+    # PR runs can only restore caches saved on main or on their own branch, and main runs no browser tests.
+    if: github.event_name == 'push' && needs.changes.outputs.playwright-version == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/playwright-browsers
+        with:
+          install-system-packages: "false"

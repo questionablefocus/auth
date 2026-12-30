@@ -136,7 +136,8 @@ We'll write this once as a small shared client (A6) and an integration guide, an
 
 ### Milestone 0: foundations
 
-- [ ] **A0 Repo skeleton.** React Router v8 Worker mirroring hiking/dailies: health endpoint, placeholder home page, lint/format/typecheck, Worker tests, Playwright, CI with `CI result`, Dependabot, deploy to `auth.questionablefocus.com`, README, CLAUDE.md. Then branch protection on `main` requiring `CI result`.
+- [x] **A0 Repo skeleton.** React Router v8 Worker mirroring hiking/dailies: health endpoint, placeholder home page, lint/format/typecheck, Worker tests, Playwright, CI with `CI result`, Dependabot, deploy to `auth.questionablefocus.com`, README, CLAUDE.md.
+  - [ ] Then branch protection on `main` requiring `CI result`, and the `CLOUDFLARE_API_TOKEN` repository secret so the deploy job on `main` can run (it fails with a clear error until then).
 - [ ] **A1 WorkOS + emulator harness.** WorkOS client built from env (real API, or the emulator in tests and local dev). Vitest helper that starts a seeded emulator per test file; Playwright starts one in interactive mode; `pnpm dev` documents running one locally.
 
 ### Milestone 1: sign in at auth.questionablefocus.com
