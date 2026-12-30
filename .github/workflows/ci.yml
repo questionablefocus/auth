@@ -67,11 +67,13 @@ jobs:
             worker-tests:
               - *ci
               - *app
+              - packages/**
               - test/**
               - vitest.config.ts
             e2e:
               - *ci
               - *app
+              - packages/**
               - e2e/**
               - playwright.config.ts
               - workos-emulate.config.yaml
@@ -99,6 +101,7 @@ jobs:
               - "**"
               - "!**/*.md"
               - "!docs/**"
+              - "!packages/**"
               - "!test/**"
               - "!e2e/**"
               - "!vitest.config.ts"
@@ -123,6 +126,9 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
+      # Apps install the client from Git with no build step, so its committed build must match its source.
+      - name: Check the client's committed build is up to date
+        run: git diff --exit-code packages/client/dist || (echo "::error::Run pnpm client:build and commit packages/client/dist." && exit 1)
 
   test:
     name: Worker tests
