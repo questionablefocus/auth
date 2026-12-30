@@ -8,7 +8,13 @@
  *   to in its own short-lived `__Host-` cookie. (Unsigned here: it only holds the browser's own secrets, and `state` is
  *   checked against the callback. A real app's shared client may also sign or encrypt it.)
  * - `/auth/callback` checks `state`, redeems the code at /token, verifies the ID token against the published keys
- *   (signature, issuer, audience, expiry, nonce), starts its own session, and returns to the page.
+ *   (signature, issuer, audience, expiry, nonce), starts its own session holding the refresh token, and returns to the
+ *   page.
+ * - Every page checks the session with the auth service once it's older than the refresh interval (at most 15 minutes;
+ *   `FAKE_APP_REFRESH_SECONDS`, short in the tests): it refreshes at /token, keeping the new refresh token. Refused
+ *   (`invalid_grant`), the person has signed out, lost access or been signed out of all apps, so the session ends.
+ * - `/auth/sign-out` revokes the refresh token at /revoke, ends the session and shows `/signed-out`, which links to the
+ *   auth service's "Sign out of all Questionable Focus apps?" page, coming back to this app's home page.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -18,14 +24,29 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 const PORT = Number(requireSetting("FAKE_APP_PORT"));
 const AUTH_ORIGIN = requireSetting("AUTH_ORIGIN");
 const CLIENT_SECRET = requireSetting("FAKE_APP_CLIENT_SECRET");
+/** Apps must check back with the auth service at least every 15 minutes (PLAN 1.6). */
+const REFRESH_INTERVAL_MS = refreshIntervalSeconds() * 1000;
 const CLIENT_ID = "fake-app";
+const HOME = `http://localhost:${PORT}/`;
 const CALLBACK = `http://localhost:${PORT}/auth/callback`;
 const SIGN_IN_COOKIE = "__Host-fake_app_sign_in";
 const SESSION_COOKIE = "__Host-fake_app_session";
 
 const publishedKeys = createRemoteJWKSet(new URL("/.well-known/jwks.json", AUTH_ORIGIN));
-/** Who each session belongs to, in memory: plenty for a test app. */
-const sessions = new Map<string, { name: string; email: string; sub: string }>();
+interface Person {
+  sub: string;
+  email: string;
+  name: string;
+}
+
+interface Session extends Person {
+  refreshToken: string;
+  /** When the auth service last confirmed the person is still signed in. */
+  checkedAt: number;
+}
+
+/** Who each session belongs to, and its refresh token, in memory: plenty for a test app. */
+const sessions = new Map<string, Session>();
 
 interface SignInInProgress {
   state: string;
@@ -46,21 +67,81 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   if (url.pathname === "/health") return send(response, 200, "ok");
   if (url.pathname === "/auth/sign-in") return startSignIn(url, response);
   if (url.pathname === "/auth/callback") return finishSignIn(request, url, response);
-  if (url.pathname === "/auth/sign-out" && request.method === "POST") {
-    sessions.delete(readCookie(request, SESSION_COOKIE) ?? "");
-    return redirect(response, "/", [clearedCookie(SESSION_COOKIE)]);
-  }
+  if (url.pathname === "/auth/sign-out" && request.method === "POST") return signOut(request, response);
+  if (url.pathname === "/signed-out") return showSignedOutPage(response);
   return showPage(request, url, response);
 }
 
-function showPage(request: IncomingMessage, url: URL, response: ServerResponse): void {
-  const person = sessions.get(readCookie(request, SESSION_COOKIE) ?? "");
+async function showPage(request: IncomingMessage, url: URL, response: ServerResponse): Promise<void> {
+  const sessionId = readCookie(request, SESSION_COOKIE) ?? "";
+  const person = await checkedSession(sessionId);
   const body = person
     ? `<p>Signed in as ${escapeHtml(person.name)} (${escapeHtml(person.email)})</p>
        <form method="post" action="/auth/sign-out"><button>Sign out</button></form>`
     : `<p>Not signed in</p>
        <a href="/auth/sign-in?return_to=${encodeURIComponent(url.pathname)}">Sign in</a>`;
-  send(response, 200, page(`Fake App: ${url.pathname}`, body));
+  const endedSession = sessionId && !person ? [clearedCookie(SESSION_COOKIE)] : [];
+  send(response, 200, page(`Fake App: ${url.pathname}`, body), endedSession);
+}
+
+/**
+ * The session, checked with the auth service if it hasn't been within the refresh interval. A refresh it refuses ends
+ * the session; any other failure is thrown, so the page fails rather than trusting a session it couldn't check.
+ */
+async function checkedSession(sessionId: string): Promise<Session | null> {
+  const session = sessions.get(sessionId);
+  if (!session || Date.now() - session.checkedAt < REFRESH_INTERVAL_MS) return session ?? null;
+  const refreshed = await refreshWithAuthService(session.refreshToken);
+  if (refreshed === "signed-out") {
+    sessions.delete(sessionId);
+    return null;
+  }
+  if (refreshed.person.sub !== session.sub) throw new Error("The refreshed ID token is for someone else");
+  const checked = { ...refreshed.person, refreshToken: refreshed.refreshToken, checkedAt: Date.now() };
+  sessions.set(sessionId, checked);
+  return checked;
+}
+
+/**
+ * Refreshes at /token, keeping the new refresh token. `invalid_grant` means the person is signed out of this app; any
+ * other failure is thrown.
+ */
+async function refreshWithAuthService(
+  refreshToken: string,
+): Promise<{ person: Person; refreshToken: string } | "signed-out"> {
+  const response = await postToAuth("/token", { grant_type: "refresh_token", refresh_token: refreshToken });
+  if (response.status === 400 && ((await response.json()) as { error?: string }).error === "invalid_grant") {
+    return "signed-out";
+  }
+  if (!response.ok) throw new Error(`/token answered ${response.status} to a refresh`);
+  const tokens = (await response.json()) as { id_token: string; refresh_token: string };
+  return { person: (await verifiedIdToken(tokens.id_token)).person, refreshToken: tokens.refresh_token };
+}
+
+/** Signs out of this app only: revokes the refresh token with the auth service, then forgets the session. */
+async function signOut(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const sessionId = readCookie(request, SESSION_COOKIE) ?? "";
+  const session = sessions.get(sessionId);
+  if (session) {
+    const revoked = await postToAuth("/revoke", { token: session.refreshToken, token_type_hint: "refresh_token" });
+    if (!revoked.ok) throw new Error(`/revoke answered ${revoked.status}`);
+    sessions.delete(sessionId);
+  }
+  redirect(response, "/signed-out", [clearedCookie(SESSION_COOKIE)]);
+}
+
+function showSignedOutPage(response: ServerResponse): void {
+  const signOutOfAllApps = new URL("/sign-out", AUTH_ORIGIN);
+  signOutOfAllApps.search = new URLSearchParams({ client_id: CLIENT_ID, post_logout_redirect_uri: HOME }).toString();
+  send(
+    response,
+    200,
+    page(
+      "You've signed out of Fake App",
+      `<a href="/auth/sign-in?return_to=%2F">Sign in again</a>
+       <p><a href="${escapeHtml(signOutOfAllApps.href)}">Sign out of all Questionable Focus apps</a></p>`,
+    ),
+  );
 }
 
 function startSignIn(url: URL, response: ServerResponse): void {
@@ -95,36 +176,52 @@ async function finishSignIn(request: IncomingMessage, url: URL, response: Server
       page("Sign-in failed", `<p>${escapeHtml(url.searchParams.get("error") ?? "Bad state")}</p>`),
     );
   }
-  const tokens = await fetch(new URL("/token", AUTH_ORIGIN), {
+  const tokens = await postToAuth("/token", {
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: CALLBACK,
+    code_verifier: signIn.codeVerifier,
+  });
+  if (!tokens.ok) return send(response, 502, page("Sign-in failed", `<p>/token said ${tokens.status}</p>`));
+  const { id_token: idToken, refresh_token: refreshToken } = (await tokens.json()) as {
+    id_token: string;
+    refresh_token: string;
+  };
+  const { nonce, person } = await verifiedIdToken(idToken);
+  if (nonce !== signIn.nonce) {
+    return send(response, 400, page("Sign-in failed", "<p>The ID token isn't for this sign-in</p>"));
+  }
+  const sessionId = randomToken();
+  sessions.set(sessionId, { ...person, refreshToken, checkedAt: Date.now() });
+  redirect(response, signIn.returnTo, [clearedCookie(SIGN_IN_COOKIE), cookie(SESSION_COOKIE, sessionId)]);
+}
+
+/** POSTs a form to the auth service, authenticating as this app with HTTP Basic. */
+async function postToAuth(path: "/token" | "/revoke", fields: Record<string, string>): Promise<Response> {
+  return fetch(new URL(path, AUTH_ORIGIN), {
     method: "POST",
     headers: {
       Authorization: `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64")}`,
       "Content-Type": "application/x-www-form-urlencoded",
     },
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: CALLBACK,
-      code_verifier: signIn.codeVerifier,
-    }),
+    body: new URLSearchParams(fields),
   });
-  if (!tokens.ok) return send(response, 502, page("Sign-in failed", `<p>/token said ${tokens.status}</p>`));
-  const { id_token: idToken } = (await tokens.json()) as { id_token: string };
+}
+
+/**
+ * Checks an ID token as PLAN 1.6 says (signature against the published keys, ES256, issuer, audience, expiry) and
+ * returns who it's for, and its `nonce` for the caller to check. Throws if any check fails or `sub` or `email` is
+ * missing.
+ */
+async function verifiedIdToken(idToken: string): Promise<{ person: Person; nonce: unknown }> {
   const { payload } = await jwtVerify(idToken, publishedKeys, {
     issuer: AUTH_ORIGIN,
     audience: CLIENT_ID,
     algorithms: ["ES256"],
   });
-  if (payload.nonce !== signIn.nonce || typeof payload.sub !== "string" || typeof payload.email !== "string") {
-    return send(response, 400, page("Sign-in failed", "<p>The ID token isn't for this sign-in</p>"));
-  }
-  const sessionId = randomToken();
-  sessions.set(sessionId, {
-    sub: payload.sub,
-    email: payload.email,
-    name: typeof payload.name === "string" ? payload.name : payload.email,
-  });
-  redirect(response, signIn.returnTo, [clearedCookie(SIGN_IN_COOKIE), cookie(SESSION_COOKIE, sessionId)]);
+  const { sub, email, name, nonce } = payload;
+  if (typeof sub !== "string" || typeof email !== "string") throw new Error("The ID token has no sub or email");
+  return { person: { sub, email, name: typeof name === "string" ? name : email }, nonce };
 }
 
 function signInInProgress(request: IncomingMessage): SignInInProgress | null {
@@ -140,6 +237,13 @@ function signInInProgress(request: IncomingMessage): SignInInProgress | null {
 /** A path on this app only: never an absolute URL, `//` or `/\`, which browsers treat as another host (PLAN 1.6). */
 function safeReturnPath(returnTo: string | null): string {
   return returnTo?.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/\\") ? returnTo : "/";
+}
+
+/** `FAKE_APP_REFRESH_SECONDS` (short in the tests), never more than the 15 minutes apps must check back within. */
+function refreshIntervalSeconds(): number {
+  const setting = Number(process.env.FAKE_APP_REFRESH_SECONDS ?? 15 * 60);
+  if (!Number.isFinite(setting) || setting <= 0) throw new Error("FAKE_APP_REFRESH_SECONDS must be a positive number");
+  return Math.min(setting, 15 * 60);
 }
 
 function requireSetting(name: string): string {
@@ -174,8 +278,8 @@ function redirect(response: ServerResponse, location: string, cookies: string[] 
   response.end();
 }
 
-function send(response: ServerResponse, status: number, html: string): void {
-  response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+function send(response: ServerResponse, status: number, html: string, cookies: string[] = []): void {
+  response.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Set-Cookie": cookies });
   response.end(html);
 }
 

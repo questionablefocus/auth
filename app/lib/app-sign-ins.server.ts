@@ -2,7 +2,8 @@ import { env } from "cloudflare:workers";
 
 import type { RegisteredApp } from "~/apps";
 
-import { type AuthorizeRequest, callbackRedirect } from "./authorize-request.server";
+import type { AuthorizeRequest } from "./authorize-request.server";
+import { urlWithParameters } from "./request-parameters.server";
 import type { SignedInSession } from "./sessions.server";
 import { newToken, sha256Hex } from "./tokens.server";
 import { newUlid } from "./ulid.server";
@@ -21,18 +22,36 @@ export async function mayUseApp(app: RegisteredApp, accountId: string): Promise<
   return listed !== null;
 }
 
-/** Q4: an account that has signed in to an app before goes straight back to it; otherwise it's asked first. */
-export async function hasUsedApp(app: RegisteredApp, accountId: string): Promise<boolean> {
-  const usage = await env.CORE_DB.prepare("SELECT 1 FROM app_usage WHERE account_id = ? AND app_id = ?")
-    .bind(accountId, app.id)
+/**
+ * Q4: an account that has signed in to an app before goes straight back to it; otherwise it's asked first. So is
+ * anyone who has signed out of an app since they last continued (PLAN 1.2, "Signing out").
+ */
+export async function mayContinueSilently(app: RegisteredApp, session: SignedInSession): Promise<boolean> {
+  const usage = await env.CORE_DB.prepare(
+    `SELECT 1 FROM app_usage JOIN sessions ON sessions.account_id = app_usage.account_id
+     WHERE sessions.id = ? AND app_usage.app_id = ? AND sessions.confirm_next_app_sign_in = 0`,
+  )
+    .bind(session.sessionId, app.id)
     .first();
   return usage !== null;
 }
 
 /**
- * Signs the session's account in to the app: records that it uses the app and issues a one-time code (stored hashed,
- * for 60 seconds), in one write that also clears out long-expired codes. Returns the app's callback with the code and
- * the app's `state`.
+ * Marks the auth session `appId`'s app session `appSessionId` came from, as the app signs the person out, so the next
+ * app sign-in in that browser asks "Continue as …? / Not you?" (PLAN 1.2). Even if the app session was already revoked
+ * (say, by reuse detection while the app still showed the person signed in), since the person is still signing out.
+ */
+export function confirmNextAppSignInAfterSigningOutOf(appSessionId: string, appId: string): D1PreparedStatement {
+  return env.CORE_DB.prepare(
+    `UPDATE sessions SET confirm_next_app_sign_in = 1
+     WHERE id = (SELECT session_id FROM app_sessions WHERE id = ? AND app_id = ?)`,
+  ).bind(appSessionId, appId);
+}
+
+/**
+ * Signs the session's account in to the app: records that it uses the app, issues a one-time code (stored hashed, for
+ * 60 seconds) and clears any "Not you?" mark on the session, in one write that also clears out long-expired codes.
+ * Returns the app's callback with the code and the app's `state`.
  */
 export async function continueToApp(session: SignedInSession, request: AuthorizeRequest): Promise<string> {
   const code = newToken();
@@ -45,6 +64,7 @@ export async function continueToApp(session: SignedInSession, request: Authorize
       `INSERT INTO app_usage (account_id, app_id, first_signed_in_at, last_signed_in_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (account_id, app_id) DO UPDATE SET last_signed_in_at = excluded.last_signed_in_at`,
     ).bind(session.accountId, request.app.id, now.toISOString(), now.toISOString()),
+    env.CORE_DB.prepare("UPDATE sessions SET confirm_next_app_sign_in = 0 WHERE id = ?").bind(session.sessionId),
     env.CORE_DB.prepare(
       `INSERT INTO authorization_codes (id, code_hash, app_id, account_id, session_id, redirect_uri, code_challenge,
                                         nonce, created_at, expires_at)
@@ -62,5 +82,5 @@ export async function continueToApp(session: SignedInSession, request: Authorize
       expiresAt.toISOString(),
     ),
   ]);
-  return callbackRedirect(request.redirectUri, { code, state: request.state });
+  return urlWithParameters(request.redirectUri, { code, state: request.state });
 }

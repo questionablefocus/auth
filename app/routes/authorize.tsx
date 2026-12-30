@@ -1,8 +1,9 @@
 import { data, redirect } from "react-router";
 
 import { AccountSummary } from "~/components/account-summary";
+import { CARD, InvalidLinkPage, PRIMARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
-import { continueToApp, hasUsedApp, mayUseApp } from "~/lib/app-sign-ins.server";
+import { continueToApp, mayContinueSilently, mayUseApp } from "~/lib/app-sign-ins.server";
 import { type AuthorizeRequest, checkAuthorizeRequest, signInUrl } from "~/lib/authorize-request.server";
 import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
 import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
@@ -17,7 +18,8 @@ export function meta(): Route.MetaDescriptors {
 
 /**
  * An app sends a person here to sign in (PLAN 1.2). Signed out: they sign in first, and come back. Signed in: a person
- * who has used the app before goes straight back to it with a code; otherwise they're asked "Continue to <app> as …?".
+ * who has used the app before goes straight back to it with a code; otherwise, or if they've signed out of an app
+ * since, they're asked "Continue to <app> as …?".
  */
 export async function loader({ request }: Route.LoaderArgs) {
   const checked = await checkedAppSignIn(request);
@@ -26,7 +28,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const admitted = await sessionAdmittedTo(appSignIn, request);
   if (admitted.refusal) return admitted.refusal;
   const { session } = admitted;
-  if (await hasUsedApp(appSignIn.app, session.accountId)) return redirect(await continueToApp(session, appSignIn));
+  if (await mayContinueSilently(appSignIn.app, session)) return redirect(await continueToApp(session, appSignIn));
 
   const { csrfToken, headers } = csrfTokenForForms(request);
   return data({ view: "continue", appName: appSignIn.app.name, account: session.account, csrfToken } as const, {
@@ -34,7 +36,10 @@ export async function loader({ request }: Route.LoaderArgs) {
   });
 }
 
-/** "Continue" signs the person in to the app; "Not you?" signs them out here and starts signing in again. */
+/**
+ * "Continue" signs the person in to the app; "Not you?" signs them out here and of every app session from this browser,
+ * and starts signing in again.
+ */
 export async function action({ request }: Route.ActionArgs) {
   const form = await request.formData();
   await requireCsrfToken(request, form);
@@ -84,14 +89,17 @@ async function sessionAdmittedTo(appSignIn: AuthorizeRequest, request: Request) 
 
 export default function Authorize({ loaderData, actionData }: Route.ComponentProps) {
   const page = actionData ?? loaderData;
-  if (page.view === "invalid-link") return <InvalidLinkPage />;
+  if (page.view === "invalid-link") {
+    return (
+      <InvalidLinkPage heading="This sign-in link isn't right">
+        It didn't come from an app that signs in with Questionable Focus, or it has been changed. Go back to the app and
+        sign in from there.
+      </InvalidLinkPage>
+    );
+  }
   if (page.view === "no-access") return <NoAccessPage {...page} />;
   return <ContinuePage {...page} />;
 }
-
-const CARD = "rounded-2xl border border-stone-200 bg-white p-6 shadow-sm";
-const PRIMARY_BUTTON =
-  "h-12 rounded-lg bg-stone-900 px-5 font-medium text-white hover:bg-stone-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900";
 
 function ContinuePage({
   appName,
@@ -142,20 +150,6 @@ function NoAccessPage({
         Back to {appName}
       </a>
       <NotYouForm csrfToken={csrfToken} />
-    </section>
-  );
-}
-
-function InvalidLinkPage() {
-  return (
-    <section aria-labelledby="invalid-link" className={CARD}>
-      <h1 id="invalid-link" className="text-2xl font-semibold">
-        This sign-in link isn't right
-      </h1>
-      <p className="mt-2 text-stone-700">
-        It didn't come from an app that signs in with Questionable Focus, or it has been changed. Go back to the app and
-        sign in from there.
-      </p>
     </section>
   );
 }

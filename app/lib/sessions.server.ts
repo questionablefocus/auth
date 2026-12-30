@@ -85,7 +85,7 @@ export const clearedSessionCookie = clearedHostCookie(SESSION_COOKIE);
 
 /**
  * Revokes the live session in this request's cookie, if there is one, and returns the WorkOS session it started with.
- * The caller clears the cookie.
+ * The database revokes every app session that came from it too (migration 0006). The caller clears the cookie.
  */
 export async function revokeSessionInCookie(request: Request): Promise<string | null> {
   const revoke = await revokeSessionStatement(request);

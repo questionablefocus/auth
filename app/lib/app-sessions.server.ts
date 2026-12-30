@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 
 import type { RegisteredApp } from "~/apps";
 
-import { mayUseApp } from "./app-sign-ins.server";
+import { confirmNextAppSignInAfterSigningOutOf, mayUseApp } from "./app-sign-ins.server";
 import { liveSession, type SignedInSession } from "./sessions.server";
 import { isWellFormedToken, newToken, sealWithToken, sha256Hex, unsealWithToken } from "./tokens.server";
 import { isUlid, newUlid } from "./ulid.server";
@@ -68,10 +68,17 @@ export async function refreshAppSession(
   return { session, refreshToken: refreshed.refreshToken };
 }
 
-/** Revokes `appId`'s app session that `refreshToken` was issued in, as the app signing out (RFC 7009). */
-export async function revokeAppSessionOf(refreshToken: string, appId: string): Promise<void> {
+/**
+ * Signs the person out of `appId` (RFC 7009): revokes the app session `refreshToken` was issued in, and marks the auth
+ * session it came from so the next app sign-in in that browser asks "Continue as …? / Not you?" (PLAN 1.2).
+ */
+export async function signOutOfAppWith(refreshToken: string, appId: string): Promise<void> {
   const appSessionId = appSessionIdOf(refreshToken);
-  if (appSessionId) await revokeAppSession(appSessionId, appId);
+  if (!appSessionId) return;
+  await env.CORE_DB.batch([
+    confirmNextAppSignInAfterSigningOutOf(appSessionId, appId),
+    revokeAppSessionStatement(appSessionId, appId),
+  ]);
 }
 
 /** Revokes the app session `appId` started with an authorization code it has now replayed (RFC 6749 4.1.2). */
@@ -143,9 +150,13 @@ async function concurrentRefresh(
  * family: `/token` can't tell an old token from a made-up one with the same ID, since only the last two are kept.
  */
 async function revokeAppSession(appSessionId: string, appId: string): Promise<void> {
-  await env.CORE_DB.prepare("UPDATE app_sessions SET revoked_at = ? WHERE id = ? AND app_id = ? AND revoked_at IS NULL")
-    .bind(new Date().toISOString(), appSessionId, appId)
-    .run();
+  await revokeAppSessionStatement(appSessionId, appId).run();
+}
+
+function revokeAppSessionStatement(appSessionId: string, appId: string): D1PreparedStatement {
+  return env.CORE_DB.prepare(
+    "UPDATE app_sessions SET revoked_at = ? WHERE id = ? AND app_id = ? AND revoked_at IS NULL",
+  ).bind(new Date().toISOString(), appSessionId, appId);
 }
 
 /** Sealed new tokens are only for the 30 seconds after a refresh, so they're cleared after that. */

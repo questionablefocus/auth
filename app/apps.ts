@@ -16,16 +16,22 @@ export interface RegisteredApp {
   name: string;
   homeUrl: string;
   access: AppAccess;
-  callbacks: {
-    /** Exact `https://` URLs only. */
-    production: `https://${string}`[];
-    /** Whole-URL patterns pinned to the app's own preview hosts. */
-    preview: RegExp[];
-    /** Whole-URL patterns on localhost. */
-    development: RegExp[];
-  };
+  /** Where /authorize may send the person back with a code. */
+  callbacks: RegisteredUrls;
+  /** Where /sign-out may send the person back after signing out of all apps (`post_logout_redirect_uri`). */
+  postLogoutRedirects: RegisteredUrls;
   /** The Worker secret holding the app's client secret, for /token. */
   clientSecretName: ClientSecretName;
+}
+
+/** URLs an app registers, for each environment. */
+export interface RegisteredUrls {
+  /** Exact `https://` URLs only. */
+  production: `https://${string}`[];
+  /** Whole-URL patterns pinned to the app's own preview hosts. */
+  preview: RegExp[];
+  /** Whole-URL patterns on localhost. */
+  development: RegExp[];
 }
 
 /** The Worker secrets holding apps' client secrets, each set once its app starts signing in. */
@@ -33,13 +39,14 @@ export type ClientSecretName = "HIKING_CLIENT_SECRET" | "DAILIES_CLIENT_SECRET" 
 
 /** Any port on localhost, for an app running locally (development and tests only). */
 const LOCAL_CALLBACK = /^http:\/\/localhost:\d{1,5}\/auth\/callback$/;
+const LOCAL_HOME = /^http:\/\/localhost:\d{1,5}\/$/;
 
 /**
  * An app's PR previews, `https://pr-<number>-<worker>.questionable-focus.workers.dev` (as hiking's are). Pinned to the
  * whole host: `*.workers.dev` alone is shared by every Cloudflare account.
  */
-function previewCallback(workerName: string): RegExp {
-  return new RegExp(`^https://pr-\\d{1,6}-${workerName}\\.questionable-focus\\.workers\\.dev/auth/callback$`);
+function previewUrl(workerName: string, path: "/auth/callback" | "/"): RegExp {
+  return new RegExp(`^https://pr-\\d{1,6}-${workerName}\\.questionable-focus\\.workers\\.dev${path}$`);
 }
 
 const APPS: RegisteredApp[] = [
@@ -50,8 +57,13 @@ const APPS: RegisteredApp[] = [
     access: "open",
     callbacks: {
       production: ["https://hiking.questionablefocus.com/auth/callback"],
-      preview: [previewCallback("hiking")],
+      preview: [previewUrl("hiking", "/auth/callback")],
       development: [LOCAL_CALLBACK],
+    },
+    postLogoutRedirects: {
+      production: ["https://hiking.questionablefocus.com/"],
+      preview: [previewUrl("hiking", "/")],
+      development: [LOCAL_HOME],
     },
     clientSecretName: "HIKING_CLIENT_SECRET",
   },
@@ -62,8 +74,13 @@ const APPS: RegisteredApp[] = [
     access: "open",
     callbacks: {
       production: ["https://dailies.questionablefocus.com/auth/callback"],
-      preview: [previewCallback("dailies")],
+      preview: [previewUrl("dailies", "/auth/callback")],
       development: [LOCAL_CALLBACK],
+    },
+    postLogoutRedirects: {
+      production: ["https://dailies.questionablefocus.com/"],
+      preview: [previewUrl("dailies", "/")],
+      development: [LOCAL_HOME],
     },
     clientSecretName: "DAILIES_CLIENT_SECRET",
   },
@@ -77,6 +94,7 @@ const DEVELOPMENT_ONLY_APPS: RegisteredApp[] = [
     homeUrl: "http://localhost/",
     access: "open",
     callbacks: { production: [], preview: [], development: [LOCAL_CALLBACK] },
+    postLogoutRedirects: { production: [], preview: [], development: [LOCAL_HOME] },
     clientSecretName: "FAKE_APP_CLIENT_SECRET",
   },
   {
@@ -85,6 +103,7 @@ const DEVELOPMENT_ONLY_APPS: RegisteredApp[] = [
     homeUrl: "http://localhost/",
     access: "invite_only",
     callbacks: { production: [], preview: [], development: [LOCAL_CALLBACK] },
+    postLogoutRedirects: { production: [], preview: [], development: [LOCAL_HOME] },
     clientSecretName: "FAKE_APP_CLIENT_SECRET",
   },
 ];
@@ -100,11 +119,12 @@ export function findApp(clientId: string, environment: AppEnvironment): Register
 }
 
 /**
- * Whether `redirectUri` is one of the app's callbacks in this environment: exactly, or matching the whole pattern (and a
- * URL we can redirect to, which a pattern alone doesn't promise: localhost:99999 isn't one).
+ * Whether `url` is one of `registered` (an app's callbacks or post-logout redirects) in this environment: exactly, or
+ * matching the whole pattern (and a URL we can redirect to, which a pattern alone doesn't promise: localhost:99999
+ * isn't one).
  */
-export function isRegisteredCallback(app: RegisteredApp, redirectUri: string, environment: AppEnvironment): boolean {
-  if (!URL.canParse(redirectUri)) return false;
-  if (environment === "production") return app.callbacks.production.some((callback) => callback === redirectUri);
-  return app.callbacks[environment].some((pattern) => pattern.test(redirectUri));
+export function isRegisteredUrl(registered: RegisteredUrls, url: string, environment: AppEnvironment): boolean {
+  if (!URL.canParse(url)) return false;
+  if (environment === "production") return registered.production.some((exact) => exact === url);
+  return registered[environment].some((pattern) => pattern.test(url));
 }
