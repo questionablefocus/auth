@@ -10,7 +10,7 @@ const WORKOS_EMULATOR_URL = `http://localhost:${WORKOS_EMULATOR_PORT}`;
 // The port after that: the fake app that signs in through the auth service (e2e/fake-app/server.ts).
 const FAKE_APP_PORT = Number(process.env.PLAYWRIGHT_FAKE_APP_PORT ?? PORT + 2);
 /** The fake app's client secret, as .dev.vars.example gives it to the auth service. */
-const FAKE_APP_CLIENT_SECRET = "fake-app-secret-for-tests-only";
+const FAKE_APP_CLIENT_SECRET = "fake-app-secret-for-tests-only-never-deployed";
 const isCI = Boolean(process.env.CI);
 // For the tests' own calls to the emulator (e2e/support/workos-emulator.ts). Playwright's workers load this file too.
 process.env.WORKOS_EMULATOR_URL = WORKOS_EMULATOR_URL;
@@ -55,7 +55,8 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      command: "node e2e/fake-app/server.ts",
+      // The fake app signs in with the shared client, built first so it runs the current source.
+      command: "pnpm client:build && node e2e/fake-app/server.ts",
       env: {
         FAKE_APP_PORT: String(FAKE_APP_PORT),
         AUTH_ORIGIN: `http://localhost:${PORT}`,

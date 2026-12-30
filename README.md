@@ -16,18 +16,19 @@ Built:
 - Apps staying signed in: each app sign-in gets a refresh token (30 days from its last use), which the app's server exchanges at `/token` for new tokens. Every refresh replaces the refresh token and checks again that the account exists, the person hasn't signed out here, and the app still allows them. Reusing an old refresh token signs that app session out
 - Signing out: an app signs the person out of itself by revoking its refresh token at `/revoke`, and the next sign-in from that browser asks "Continue to <app> as … / Not you?", even for an app already used. "Sign out of all apps", on the account page or at `/sign-out` (linked from apps' signed-out pages, and coming back to them), ends the auth session and every app session from it; apps notice at their next refresh, within 15 minutes
 - Rate limits on the sign-in endpoints
+- A shared client for apps, `@questionablefocus/auth-client` (`packages/client`), installed from this repo at a `client-v<semver>` tag, and a guide to integrating an app, [docs/integrating-an-app.md](docs/integrating-an-app.md)
 - `GET /api/health`, reporting the environment, the deployed commit and the Worker version
 
 Planned:
 
-- A shared client and integration guide for apps
+- A testing kit for apps: a fake auth issuer for their tests (PLAN A6b)
 - Later: a "your apps" dashboard, account settings, billing
 
 ## Architecture
 
 A [React Router](https://reactrouter.com) v8 app (framework mode, server-rendered) running as a Cloudflare Worker, with Tailwind. Same stack, scripts and CI as hiking and dailies. Production is served only from the custom domain `auth.questionablefocus.com` (`workers_dev` and `preview_urls` are off, so there are no workers.dev or version preview URLs).
 
-Code layout: `app/` is the React Router app (routes in `app/routes.ts`, server-only modules in `app/lib/*.server.ts`), `workers/app.ts` is the Worker entry (it adds the security headers), `migrations/core/` the D1 migrations, `test/` the Worker tests and `e2e/` the Playwright tests.
+Code layout: `app/` is the React Router app (routes in `app/routes.ts`, server-only modules in `app/lib/*.server.ts`), `workers/app.ts` is the Worker entry (it adds the security headers), `migrations/core/` the D1 migrations, `test/` the Worker tests and `e2e/` the Playwright tests. `packages/client/` is the shared client for apps (not part of the Worker), and `docs/` the guide to integrating an app.
 
 | Endpoint | Returns |
 |---|---|
@@ -79,7 +80,11 @@ Server code reads bindings with `import { env } from "cloudflare:workers"`. `pnp
 
 ## Integration
 
-Nothing integrates yet. Apps sign in through the OIDC-shaped endpoints in [PLAN.md](PLAN.md) 1.2, as 1.6 describes: register the app in `app/apps.ts`, set its client secret, and point any OIDC client library at `https://auth.questionablefocus.com/.well-known/openid-configuration` (authorization code with PKCE `S256`, `client_secret_basic` or `client_secret_post`). `test/oidc-library.test.ts` signs in, refreshes and signs out with `oauth4webapi`, which openid-client and Auth.js build on. `e2e/fake-app/server.ts` is a complete, minimal example of the app side. Apps keep the refresh token `/token` returns, refresh at least every 15 minutes (any standard library's refresh-token grant), and sign out by revoking it at `/revoke`. Their signed-out page links to `/sign-out?client_id=<app>&post_logout_redirect_uri=<its registered home page>` to sign out of all apps.
+Apps sign in with the shared client, `@questionablefocus/auth-client`, as [docs/integrating-an-app.md](docs/integrating-an-app.md) describes: register the app in `app/apps.ts`, set its client secret on both Workers, install the client at a tag (`pnpm add "github:questionablefocus/auth#client-v<semver>&path:packages/client"`), and add `/auth/sign-in`, `/auth/callback` and `/auth/sign-out`. The client keeps the app's session in an encrypted `__Host-` cookie, refreshes it with `/token` once it's 15 minutes old, and revokes it at `/revoke` on sign-out; its `signOutOfAllAppsUrl` links to `/sign-out`. Nothing integrates yet (PLAN A7, A8).
+
+**The client** (`packages/client`) is TypeScript in `src/`, built with `tsc` into `dist/` (plain ESM JavaScript and `.d.ts` files), which is committed, because apps install it straight from Git, with no build step. `pnpm client:build` rebuilds it (`pnpm typecheck`, `pnpm test` and the end-to-end tests do so first), and CI fails if the committed build doesn't match the source. Its one runtime dependency is `oauth4webapi`. It's a pnpm workspace package (`pnpm-workspace.yaml`), installed with its own dependencies and used by the root as a dev dependency (`workspace:*`), so the tests import its build as apps do. To release it, bump `version` in its `package.json` in the PR, then tag the merge `client-v<semver>` (see the guide).
+
+Other apps can use any OIDC client library instead, pointed at `https://auth.questionablefocus.com/.well-known/openid-configuration` (authorization code with PKCE `S256`, `client_secret_basic` or `client_secret_post`). `test/oidc-library.test.ts` signs in, refreshes and signs out with `oauth4webapi`, which openid-client and Auth.js build on.
 
 ## Development
 
@@ -97,9 +102,10 @@ Nothing integrates yet. Apps sign in through the OIDC-shaped endpoints in [PLAN.
 | `pnpm dev:workos` | The WorkOS emulator on port 4100, with sign-in pages, seeded from `workos-emulate.config.yaml` |
 | `pnpm lint` / `pnpm lint:fix` | Lint with [oxlint](https://oxc.rs/docs/guide/usage/linter) |
 | `pnpm format` / `pnpm format:check` | Format with [oxfmt](https://oxc.rs/docs/guide/usage/formatter) |
-| `pnpm typecheck` | Generate Worker and route types, then type-check |
+| `pnpm typecheck` | Build the client, generate Worker and route types, then type-check |
+| `pnpm client:build` | Build the shared client (`packages/client/src`) into `packages/client/dist`, which is committed |
 | `pnpm db:migrate:local` / `db:migrate:preview` / `db:migrate:production` | Apply the D1 migrations in `migrations/core` to the local, preview or production database. CI migrates production before each deploy |
-| `pnpm test` | Build, then run the Worker tests (Vitest with `@cloudflare/vitest-plugin`) against the built Worker, through HTTP, each file with a freshly migrated local D1. They start their own WorkOS emulator (see Testing) |
+| `pnpm test` | Build the client and the Worker, then run the Worker tests (Vitest with `@cloudflare/vitest-plugin`) against the built Worker, through HTTP, each file with a freshly migrated local D1. They start their own WorkOS emulator (see Testing) |
 | `pnpm e2e` | Playwright tests, desktop and mobile Chromium, against a production build on port 4182 (with the local D1 migrated) and its own interactive WorkOS emulator on the next port, seeded from `workos-emulate.config.yaml` and the fake app (`e2e/fake-app/server.ts`) on the one after (set `PLAYWRIGHT_PORT` to use others, and `PLAYWRIGHT_WORKOS_PORT` or `PLAYWRIGHT_FAKE_APP_PORT` for one alone). Run `pnpm exec playwright install chromium` once first |
 | `pnpm preview` | Build and serve the production build locally |
 | `pnpm deploy:production` | Build and deploy to production by hand, tagged with the current commit. Normally CI does this |
@@ -130,7 +136,8 @@ Leave out `WORKOS_API_URL`, or leave it empty. Staging accepts the redirect `htt
 - **"Check your email"** (`test/check-email.test.ts`): the emulator only asks for an emailed code on password sign-ins, so the tests take its real `email_verification_required` from a password sign-in and hand it to the step the callback takes when the code exchange fails (`test/support/email-verification.ts`).
 - Each test file gets its own local D1, migrated before it runs (`test/support/apply-migrations.ts`).
 - **Apps.** The tests run the Worker as `development` (`APP_ENVIRONMENT` in `vitest.config.ts`; Playwright gets it from `.dev.vars.example`), so the registry has the fake apps and accepts localhost callbacks. `test/support/app-sign-in.ts` makes `/authorize` links as the fake app would. `test/app-registry.test.ts` switches `APP_ENVIRONMENT` to check what production and previews accept. Each `TestBrowser` sends its own IP address, so rate limits count each test's browser separately. `test/token.test.ts` checks the ID tokens with [`jose`](https://github.com/panva/jose), and `test/oidc-library.test.ts` runs a whole sign-in, refresh and sign-out with [`oauth4webapi`](https://github.com/panva/oauth4webapi), as apps' libraries would. `test/refresh.test.ts` covers refreshing, reuse and `/revoke`.
-- **The fake app** (`e2e/fake-app/server.ts`) is a plain Node server Playwright starts next to the Worker. It does the app side of PLAN 1.6: from any of its pages, `/authorize` with PKCE, `state` and `nonce` (kept in its own `__Host-` cookie), the code redeemed at `/token`, the ID token verified with `jose` against the JWKS, and back to the page it started from. It keeps the refresh token in its session and refreshes once the session is older than `FAKE_APP_REFRESH_SECONDS` (1 second in Playwright, never more than 15 minutes), ending the session on `invalid_grant`. Its sign-out revokes at `/revoke` and shows a signed-out page linking to `/sign-out`. `e2e/app-sign-in.spec.ts` signs a new person up through it, signs out of it and back in ("Continue as … / Not you?"), lets a second person in with "Not you?", and checks "Sign out of all apps" reaches it at its next refresh. `test/sign-out.test.ts` covers the same on the Worker, with `/sign-out`'s redirect rules and CSRF.
+- **The shared client** (`test/app-client.test.ts`) signs in to the fake app through the Worker, as an app's server would, with `TestBrowser` as the person's browser: the return to the page it started from (and never anywhere off the app), its encrypted cookie, refreshing, "Sign out of all apps" reaching it, signing out of the app (and that it wins over a session refreshed on the way in, and refuses GETs and other sites), an unreachable auth service or keys, and callbacks it must refuse.
+- **The fake app** (`e2e/fake-app/server.ts`) is a plain Node server Playwright starts next to the Worker, signing in with the shared client as a real app does: its three routes, a session checked with the auth service once it's older than `FAKE_APP_REFRESH_SECONDS` (1 second in Playwright), and a signed-out page linking to `/sign-out`. `e2e/app-sign-in.spec.ts` signs a new person up through it, signs out of it and back in ("Continue as … / Not you?"), lets a second person in with "Not you?", and checks "Sign out of all apps" reaches it at its next refresh. `test/sign-out.test.ts` covers the same on the Worker, with `/sign-out`'s redirect rules and CSRF.
 - **Playwright** starts the emulator with `--interactive`, so the provider step is a sign-in page that tests fill in, and points the app at it rather than at a developer's `.dev.vars` (unless Playwright reuses a server already running on its port). The emulator's page only signs in users it holds, so a sign-up test first adds the person to the emulator (`e2e/support/workos-emulator.ts`), as Google would know them.
 
 ### Deploys
@@ -139,13 +146,13 @@ Leave out `WORKOS_API_URL`, or leave it empty. Staging accepts the redirect `htt
 
 | Check | Runs when the PR changes |
 |---|---|
-| **Lint, format and typecheck** | Anything but Markdown and `docs/` |
-| **Worker tests** | The app (`app/`, `workers/`, `migrations/`, `scripts/`, `package.json`, `pnpm-lock.yaml`, `.nvmrc`, `.dev.vars.example`, the Vite, React Router, TypeScript and Wrangler config), `test/`, `vitest.config.ts`, or CI itself (`ci.yml`, `.github/actions/`) |
-| **End-to-end tests** | The app, `e2e/`, `playwright.config.ts`, `workos-emulate.config.yaml`, or CI itself |
+| **Lint, format and typecheck** (and the client's committed build matching its source) | Anything but Markdown and `docs/` |
+| **Worker tests** | The app (`app/`, `workers/`, `migrations/`, `scripts/`, `package.json`, `pnpm-lock.yaml`, `.nvmrc`, `.dev.vars.example`, the Vite, React Router, TypeScript and Wrangler config), the client (`packages/`), `test/`, `vitest.config.ts`, or CI itself (`ci.yml`, `.github/actions/`) |
+| **End-to-end tests** | The app, the client, `e2e/`, `playwright.config.ts`, `workos-emulate.config.yaml`, or CI itself |
 
 A single **CI result** check sums them up (skipped checks pass), so it's the only check branch protection needs. A docs-only PR runs none of them. Superseded PR runs are cancelled. There are no PR previews yet.
 
-**Merging to `main`.** CI doesn't repeat the checks, because the PR ran them. It compares the merge with the commit production runs (from `/api/health`). If anything that can change production differs, CI applies any new D1 migrations to `auth-core`, deploys to https://auth.questionablefocus.com and checks that `/api/health` reports the new commit. Docs, the tests (`test/`, `e2e/`, their config and `workos-emulate.config.yaml`) and `dependabot.yml` don't count. When `pnpm-lock.yaml` or the Playwright browser action changes, CI also caches the Playwright browser on `main`, because PR runs can only restore caches from `main` or their own branch.
+**Merging to `main`.** CI doesn't repeat the checks, because the PR ran them. It compares the merge with the commit production runs (from `/api/health`). If anything that can change production differs, CI applies any new D1 migrations to `auth-core`, deploys to https://auth.questionablefocus.com and checks that `/api/health` reports the new commit. Docs, the client (`packages/`), the tests (`test/`, `e2e/`, their config and `workos-emulate.config.yaml`) and `dependabot.yml` don't count. When `pnpm-lock.yaml` or the Playwright browser action changes, CI also caches the Playwright browser on `main`, because PR runs can only restore caches from `main` or their own branch.
 
 ### GitHub secret
 

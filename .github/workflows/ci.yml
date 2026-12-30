@@ -54,6 +54,7 @@ jobs:
               - scripts/**
               - package.json
               - pnpm-lock.yaml
+              - pnpm-workspace.yaml
               - .nvmrc
               - .dev.vars.example
               - vite.config.ts
@@ -67,11 +68,13 @@ jobs:
             worker-tests:
               - *ci
               - *app
+              - packages/**
               - test/**
               - vitest.config.ts
             e2e:
               - *ci
               - *app
+              - packages/**
               - e2e/**
               - playwright.config.ts
               - workos-emulate.config.yaml
@@ -99,6 +102,7 @@ jobs:
               - "**"
               - "!**/*.md"
               - "!docs/**"
+              - "!packages/**"
               - "!test/**"
               - "!e2e/**"
               - "!vitest.config.ts"
@@ -123,6 +127,16 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
+      # Apps install the client from Git with no build step, so its committed build must match its source exactly,
+      # new files included.
+      - name: Check the client's committed build is up to date
+        run: |
+          pnpm client:build
+          if [ -n "$(git status --porcelain -- packages/client/dist)" ]; then
+            git status --short -- packages/client/dist
+            echo "::error::packages/client/dist doesn't match its source: run pnpm client:build and commit it."
+            exit 1
+          fi
 
   test:
     name: Worker tests

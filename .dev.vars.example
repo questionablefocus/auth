@@ -16,4 +16,4 @@ ID_TOKEN_SIGNING_KEYS={"keys":[{"kty":"EC","crv":"P-256","x":"7Dsmgd3BScMgf6VMmt
 
 # The fake app's client secret (app/apps.ts registers fake-app in development only), for the end-to-end tests'
 # e2e/fake-app/server.ts and for trying /token locally.
-FAKE_APP_CLIENT_SECRET=fake-app-secret-for-tests-only
+FAKE_APP_CLIENT_SECRET=fake-app-secret-for-tests-only-never-deployed

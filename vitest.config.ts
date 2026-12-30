@@ -3,7 +3,7 @@ import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-const FAKE_APP_CLIENT_SECRET = "fake-app-secret-for-tests-only";
+const FAKE_APP_CLIENT_SECRET = "fake-app-secret-for-tests-only-never-deployed";
 const TEST_SIGNING_KEYS = {
   keys: [
     {

@@ -4,7 +4,7 @@ import { createLocalJWKSet, type JWTPayload, jwtVerify } from "jose";
 
 import { appSignInEnv } from "~/lib/app-sign-in-env.server";
 
-import { appCallback, type AppSignInLink, appSignInLink, FAKE_APP, press } from "./app-sign-in";
+import { appCallback, type AppSignInLink, appSignInLink, continueToApp, FAKE_APP } from "./app-sign-in";
 import { TEST_ORIGIN, TestBrowser } from "./browser";
 import { signIn } from "./sign-in";
 
@@ -22,9 +22,7 @@ export async function codeForFakeApp(
   const browser = new TestBrowser();
   await signIn(browser, user);
   const link = await appSignInLink(parameters);
-  const authorizePage = await browser.get(link.url);
-  // A returning account goes straight back to the app; a new one presses Continue first.
-  const toApp = authorizePage.status === 302 ? authorizePage : await press(browser, link.url, "continue");
+  const toApp = await continueToApp(browser, link.url);
   const code = appCallback(toApp).parameters.get("code");
   if (!code) throw new Error("The fake app's callback got no code");
   return { code, link, browser };

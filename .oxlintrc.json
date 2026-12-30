@@ -12,7 +12,8 @@
     ".react-router/**",
     "worker-configuration.d.ts",
     "playwright-report/**",
-    "test-results/**"
+    "test-results/**",
+    "packages/client/dist/**"
   ],
   "rules": {
     "react/react-in-jsx-scope": "off",
