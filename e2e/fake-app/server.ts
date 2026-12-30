@@ -35,6 +35,7 @@ createServer((incoming, outgoing) => {
 async function respond(incoming: IncomingMessage, outgoing: ServerResponse): Promise<void> {
   const response = await handle(asRequest(incoming));
   const headers = Object.fromEntries(response.headers);
+  delete headers["set-cookie"];
   outgoing.writeHead(response.status, { ...headers, "Set-Cookie": response.headers.getSetCookie() });
   outgoing.end(Buffer.from(await response.arrayBuffer()));
 }

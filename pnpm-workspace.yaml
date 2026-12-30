@@ -1,0 +1,3 @@
+# The shared client for apps (docs/integrating-an-app.md), so it gets its own dependencies, as apps install it.
+packages:
+  - packages/client

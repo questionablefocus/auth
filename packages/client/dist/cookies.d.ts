@@ -1,12 +1,16 @@
-/** An AES-GCM key for the app's cookies, derived from its secret, so the secret itself never encrypts anything. */
-export declare function cookieKey(secret: string): Promise<CryptoKey>;
+/** One of the app's encrypted cookies. */
+export interface SealedCookie<T extends object> {
+    /** The cookie's value; `unreadable` if it was tampered with, sealed with another secret, or has expired. */
+    read(request: Request): Promise<T | "absent" | "unreadable">;
+    /** A `Set-Cookie` header holding `value`, for the cookie's whole lifetime from now. */
+    set(value: T): Promise<string>;
+    /** A `Set-Cookie` header clearing the cookie. */
+    readonly cleared: string;
+}
 /**
- * Encrypts `value` for the cookie `name`. The cookie's name is bound in, so one of the app's cookies can't be passed
- * off as another.
+ * Makes the app's encrypted cookies: `__Host-`, `HttpOnly`, `Secure`, `SameSite=Lax`, AES-GCM under a key derived
+ * (HKDF) from `secret`, with the cookie's name bound in, so one of the app's cookies can't be passed off as another.
  */
-export declare function seal(key: CryptoKey, name: string, value: unknown): Promise<string>;
-/** What `seal` encrypted for the cookie `name`, or null if it wasn't sealed with this key for this cookie. */
-export declare function unseal<T>(key: CryptoKey, name: string, sealed: string): Promise<T | null>;
-/** A `__Host-` cookie: `HttpOnly`, `Secure`, `SameSite=Lax`, for the whole app. */
-export declare function cookie(name: string, value: string, maxAgeSeconds: number): string;
-export declare function readCookie(request: Request, name: string): string | undefined;
+export declare function sealedCookies(secret: string): <T extends object>(name: string, maxAgeSeconds: number) => SealedCookie<T>;
+/** The name of the cookie a `Set-Cookie` header sets. */
+export declare function cookieNameOf(setCookie: string): string;

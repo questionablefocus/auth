@@ -4,14 +4,18 @@
  */
 import * as oauth from "oauth4webapi";
 
-import { cookie, cookieKey, readCookie, seal, unseal } from "./cookies.ts";
+import { authService, type Session, SignInError, type SignInSecrets } from "./auth-service.ts";
+import { cookieNameOf, sealedCookies } from "./cookies.ts";
+
+export { SignInError };
+export type { Session, SignInProblem } from "./auth-service.ts";
 
 export interface AuthClientOptions {
   /** The auth service's origin, such as `https://auth.questionablefocus.com`. */
   issuer: string;
   /** The app's ID in the auth service's registry (`app/apps.ts`). */
   clientId: string;
-  /** The app's client secret: the `<APP>_CLIENT_SECRET` set on both Workers. */
+  /** The app's client secret: the `<APP>_CLIENT_SECRET` set on both Workers, at least 32 characters. */
   clientSecret: string;
   /** The path of the app's callback route, registered for it in the auth service. Defaults to `/auth/callback`. */
   callbackPath?: string;
@@ -31,19 +35,9 @@ export interface AuthClientOptions {
   fetch?: typeof fetch;
 }
 
-/** Who's signed in. Key the app's data on `accountId` only, never on `email`, which can change. */
-export interface Session {
-  /** The account ID (the ID token's `sub`): the same in every Questionable Focus app, and never reused. */
-  accountId: string;
-  email: string;
-  emailVerified: boolean;
-  name: string | null;
-  picture: string | null;
-}
-
 export interface SessionCheck {
   session: Session | null;
-  /** `Set-Cookie` headers the response must carry: a refreshed session, or a cleared one. */
+  /** `Set-Cookie` headers the response must carry (see `addSessionCookies`): a refreshed session, or a cleared one. */
   headers: Headers;
 }
 
@@ -65,31 +59,12 @@ export interface AuthClient {
    */
   getSession(request: Request): Promise<SessionCheck>;
   /**
-   * Signs out of this app only, from a POST: revokes the session with the auth service, clears its cookie and
-   * redirects to `redirectTo` (a path on this app, `/` by default).
+   * Signs out of this app only, from a same-origin POST: revokes the session with the auth service, clears its cookie
+   * and redirects to `redirectTo` (a path on this app, `/` by default). Anything else is refused (403).
    */
   signOut(request: Request, options?: { redirectTo?: string }): Promise<Response>;
   /** The auth service's "Sign out of all Questionable Focus apps?" page, coming back to this app's home page. */
   signOutOfAllAppsUrl(request: Request): string;
-}
-
-/** Why a sign-in couldn't finish. */
-export type SignInProblem =
-  /** The sign-in took too long or was already used, or started in another browser: start again. */
-  | "expired"
-  /** The callback doesn't belong to the sign-in this browser started. */
-  | "mismatched"
-  /** The auth service sent back an OAuth error instead of a code. */
-  | "refused";
-
-export class SignInError extends Error {
-  constructor(
-    readonly problem: SignInProblem,
-    message: string,
-  ) {
-    super(message);
-    this.name = "SignInError";
-  }
 }
 
 const MAX_REFRESH_AFTER_SECONDS = 15 * 60;
@@ -98,15 +73,12 @@ const SIGN_IN_MAX_AGE_SECONDS = 10 * 60;
 const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const MIN_SECRET_LENGTH = 32;
 
-interface SignInInProgress {
-  state: string;
-  nonce: string;
-  codeVerifier: string;
+interface SignInInProgress extends SignInSecrets {
   returnTo: string;
-  startedAt: number;
 }
 
-interface StoredSession extends Session {
+interface StoredSession {
+  session: Session;
   refreshToken: string;
   /** When the auth service last confirmed the person is still signed in, in milliseconds since the epoch. */
   checkedAt: number;
@@ -114,89 +86,33 @@ interface StoredSession extends Session {
 
 export function createAuthClient(options: AuthClientOptions): AuthClient {
   const settings = checkedSettings(options);
-  const server = authServerMetadata(settings.issuer);
-  const client: oauth.Client = { client_id: settings.clientId, id_token_signed_response_alg: "ES256" };
-  const clientAuthentication = oauth.ClientSecretBasic(settings.clientSecret);
-  const requestOptions = {
-    [oauth.customFetch]: settings.fetch,
-    [oauth.allowInsecureRequests]: new URL(settings.issuer).protocol === "http:",
-  };
-  /** The auth service's signing keys, fetched once per isolate and again when it signs with a new one. */
-  const signingKeys: oauth.JWKSCacheInput = {};
-  let keyForCookies: Promise<CryptoKey> | undefined;
-  const sealingKey = () => (keyForCookies ??= cookieKey(settings.sessionSecret));
-
-  const sessionCookie = {
-    async read(request: Request): Promise<StoredSession | null> {
-      const value = readCookie(request, settings.sessionCookieName);
-      return value ? unseal<StoredSession>(await sealingKey(), settings.sessionCookieName, value) : null;
-    },
-    async set(session: StoredSession): Promise<string> {
-      const sealed = await seal(await sealingKey(), settings.sessionCookieName, session);
-      return cookie(settings.sessionCookieName, sealed, SESSION_MAX_AGE_SECONDS);
-    },
-    cleared: cookie(settings.sessionCookieName, "", 0),
-  };
-
-  const signInCookie = {
-    async read(request: Request): Promise<SignInInProgress | null> {
-      const value = readCookie(request, settings.signInCookieName);
-      const signIn = value
-        ? await unseal<SignInInProgress>(await sealingKey(), settings.signInCookieName, value)
-        : null;
-      return signIn && Date.now() - signIn.startedAt < SIGN_IN_MAX_AGE_SECONDS * 1000 ? signIn : null;
-    },
-    async set(signIn: SignInInProgress): Promise<string> {
-      const sealed = await seal(await sealingKey(), settings.signInCookieName, signIn);
-      return cookie(settings.signInCookieName, sealed, SIGN_IN_MAX_AGE_SECONDS);
-    },
-    cleared: cookie(settings.signInCookieName, "", 0),
-  };
-
+  const auth = authService(settings);
+  const sealedCookie = sealedCookies(settings.sessionSecret);
+  const sessionCookie = sealedCookie<StoredSession>(settings.sessionCookieName, SESSION_MAX_AGE_SECONDS);
+  const signInCookie = sealedCookie<SignInInProgress>(`${settings.sessionCookieName}_sign_in`, SIGN_IN_MAX_AGE_SECONDS);
   const callbackUrl = (request: Request) => new URL(settings.callbackPath, request.url).href;
 
-  /** The person an ID token names, after checking its signature against the auth service's published keys. */
-  async function verifiedSession(response: Response, tokens: oauth.TokenEndpointResponse): Promise<StoredSession> {
-    await oauth.validateApplicationLevelSignature(server, response, {
-      ...requestOptions,
-      [oauth.jwksCache]: signingKeys,
-    });
-    const claims = oauth.getValidatedIdTokenClaims(tokens);
-    if (!claims || typeof claims.email !== "string" || !tokens.refresh_token) {
-      throw new Error("The auth service's tokens have no ID token, email or refresh token");
-    }
-    return {
-      accountId: claims.sub,
-      email: claims.email,
-      emailVerified: claims.email_verified === true,
-      name: typeof claims.name === "string" ? claims.name : null,
-      picture: typeof claims.picture === "string" ? claims.picture : null,
-      refreshToken: tokens.refresh_token,
-      checkedAt: Date.now(),
-    };
+  async function startedSession(session: Session, refreshToken: string): Promise<string> {
+    return sessionCookie.set({ session, refreshToken, checkedAt: Date.now() });
   }
 
-  /**
-   * Checks the session with the auth service by refreshing it. `signed-out` when the auth service refuses it
-   * (`invalid_grant`: the person signed out, lost access or was signed out of all apps); `unavailable` when it couldn't
-   * be checked, so it's neither trusted nor ended.
-   */
-  async function refreshed(session: StoredSession): Promise<StoredSession | "signed-out" | "unavailable"> {
-    try {
-      const response = await oauth.refreshTokenGrantRequest(
-        server,
-        client,
-        clientAuthentication,
-        session.refreshToken,
-        requestOptions,
-      );
-      const tokens = await oauth.processRefreshTokenResponse(server, client, response);
-      const checked = await verifiedSession(response, tokens);
-      return checked.accountId === session.accountId ? checked : "signed-out";
-    } catch (error) {
-      if (error instanceof oauth.ResponseBodyError && error.error === "invalid_grant") return "signed-out";
-      console.error("Couldn't check the session with the auth service", error);
-      return "unavailable";
+  /** Checks the session with the auth service by refreshing it, keeping the new refresh token whatever happens. */
+  async function checkWithAuthService(stored: StoredSession): Promise<SessionCheck> {
+    const refresh = await auth.refresh(stored.refreshToken);
+    switch (refresh.outcome) {
+      case "unavailable":
+        // Neither trusted nor ended: the next request checks again.
+        return sessionCheck(null);
+      case "signed-out":
+        return sessionCheck(null, sessionCookie.cleared);
+      case "unchecked":
+        // Kept, still due a check, so the replaced token isn't presented again and taken for reuse.
+        return sessionCheck(null, await sessionCookie.set({ ...stored, refreshToken: refresh.refreshToken }));
+      case "refreshed": {
+        const { session, refreshToken } = refresh.tokens;
+        if (session.accountId !== stored.session.accountId) return sessionCheck(null, sessionCookie.cleared);
+        return sessionCheck(session, await startedSession(session, refreshToken));
+      }
     }
   }
 
@@ -208,134 +124,95 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
         nonce: oauth.generateRandomNonce(),
         codeVerifier: oauth.generateRandomCodeVerifier(),
         returnTo: pathOnThisApp(returnTo ?? url.searchParams.get("return_to"), url.origin) ?? "/",
-        startedAt: Date.now(),
       };
-      const authorize = new URL(server.authorization_endpoint ?? "");
-      authorize.search = new URLSearchParams({
-        client_id: settings.clientId,
-        redirect_uri: callbackUrl(request),
-        response_type: "code",
-        scope: "openid email profile",
-        state: signIn.state,
-        nonce: signIn.nonce,
-        code_challenge: await oauth.calculatePKCECodeChallenge(signIn.codeVerifier),
-        code_challenge_method: "S256",
-      }).toString();
-      return redirect(authorize.href, [await signInCookie.set(signIn)]);
+      return redirect(await auth.authorizationUrl(callbackUrl(request), signIn), [await signInCookie.set(signIn)]);
     },
 
     async handleCallback(request) {
       const signIn = await signInCookie.read(request);
-      if (!signIn) throw new SignInError("expired", "No sign-in in progress in this browser, or it took too long");
-      const callback = new URL(request.url);
-      if (callback.searchParams.get("state") !== signIn.state) {
-        throw new SignInError("mismatched", "The callback's state isn't this browser's sign-in");
+      if (typeof signIn === "string") {
+        throw new SignInError("expired", "No sign-in in progress in this browser, or it took too long");
       }
-      let parameters: URLSearchParams;
-      try {
-        parameters = oauth.validateAuthResponse(server, client, callback, signIn.state);
-      } catch (error) {
-        if (error instanceof oauth.AuthorizationResponseError) {
-          throw new SignInError("refused", `The auth service refused the sign-in: ${error.error}`);
-        }
-        throw error;
-      }
-      const response = await oauth.authorizationCodeGrantRequest(
-        server,
-        client,
-        clientAuthentication,
-        parameters,
-        callbackUrl(request),
-        signIn.codeVerifier,
-        requestOptions,
-      );
-      let tokens: oauth.TokenEndpointResponse;
-      try {
-        tokens = await oauth.processAuthorizationCodeResponse(server, client, response, {
-          expectedNonce: signIn.nonce,
-          requireIdToken: true,
-        });
-      } catch (error) {
-        if (error instanceof oauth.ResponseBodyError && error.error === "invalid_grant") {
-          throw new SignInError("expired", "The auth service didn't accept the sign-in's code");
-        }
-        throw error;
-      }
-      const session = await verifiedSession(response, tokens);
-      return redirect(signIn.returnTo, [signInCookie.cleared, await sessionCookie.set(session)]);
+      const { session, refreshToken } = await auth.exchangeCode(new URL(request.url), callbackUrl(request), signIn);
+      return redirect(signIn.returnTo, [signInCookie.cleared, await startedSession(session, refreshToken)]);
     },
 
     async getSession(request) {
-      const headers = new Headers();
-      const session = await sessionCookie.read(request);
-      if (!session) {
-        if (readCookie(request, settings.sessionCookieName) !== undefined)
-          headers.append("Set-Cookie", sessionCookie.cleared);
-        return { session: null, headers };
-      }
-      if (Date.now() - session.checkedAt < settings.refreshAfterSeconds * 1000) {
-        return { session: withoutSecrets(session), headers };
-      }
-      const checked = await refreshed(session);
-      if (checked === "unavailable") return { session: null, headers };
-      headers.append("Set-Cookie", checked === "signed-out" ? sessionCookie.cleared : await sessionCookie.set(checked));
-      return { session: checked === "signed-out" ? null : withoutSecrets(checked), headers };
+      const stored = await sessionCookie.read(request);
+      if (stored === "absent") return sessionCheck(null);
+      if (stored === "unreadable") return sessionCheck(null, sessionCookie.cleared);
+      if (Date.now() - stored.checkedAt < settings.refreshAfterSeconds * 1000) return sessionCheck(stored.session);
+      return checkWithAuthService(stored);
     },
 
     async signOut(request, { redirectTo } = {}) {
-      if (request.headers.get("Sec-Fetch-Site") === "cross-site") {
-        return new Response("Sign out from this app's own pages", { status: 403 });
+      if (request.method !== "POST" || !isFromThisApp(request)) {
+        return new Response("Sign out with this app's own Sign out button", { status: 403 });
       }
-      const session = await sessionCookie.read(request);
-      if (session) {
+      const stored = await sessionCookie.read(request);
+      if (typeof stored !== "string") {
         try {
-          await oauth.processRevocationResponse(
-            await oauth.revocationRequest(server, client, clientAuthentication, session.refreshToken, requestOptions),
-          );
+          await auth.revoke(stored.refreshToken);
         } catch (error) {
           // The cookie is cleared all the same: the person asked to sign out, and the token goes with the cookie.
           console.error("Couldn't revoke the session with the auth service", error);
         }
       }
-      const url = new URL(request.url);
-      return redirect(pathOnThisApp(redirectTo, url.origin) ?? "/", [sessionCookie.cleared]);
+      return redirect(pathOnThisApp(redirectTo, new URL(request.url).origin) ?? "/", [sessionCookie.cleared]);
     },
 
     signOutOfAllAppsUrl(request) {
-      const signOut = new URL(server.end_session_endpoint ?? "");
-      signOut.search = new URLSearchParams({
-        client_id: settings.clientId,
-        post_logout_redirect_uri: new URL("/", request.url).href,
-      }).toString();
-      return signOut.href;
+      return auth.signOutOfAllAppsUrl(new URL("/", request.url).href);
     },
   };
 }
 
 /**
+ * Adds a session check's `Set-Cookie` headers to `response`, except for cookies the response sets itself: a sign-in
+ * or sign-out route's own session cookie must win over the session the check refreshed on the way in. Use it in the
+ * root middleware, so every response carries them.
+ */
+export function addSessionCookies(response: Response, headers: Headers): Response {
+  const setByTheResponse = new Set(response.headers.getSetCookie().map(cookieNameOf));
+  for (const setCookie of headers.getSetCookie()) {
+    if (!setByTheResponse.has(cookieNameOf(setCookie))) response.headers.append("Set-Cookie", setCookie);
+  }
+  return response;
+}
+
+/**
  * `candidate` as a path on the app at `appOrigin`, or null if it's anything else: absolute URLs, `//` and `/\` (which
- * browsers read as another host), and anything else that resolves elsewhere.
+ * browsers read as another host), and anything that resolves to one, such as `/.//host`.
  */
 function pathOnThisApp(candidate: string | null | undefined, appOrigin: string): string | null {
-  if (!candidate?.startsWith("/") || candidate.startsWith("//") || candidate.startsWith("/\\")) return null;
+  if (!candidate || !isPath(candidate)) return null;
   const resolved = new URL(candidate, appOrigin);
-  return resolved.origin === appOrigin ? `${resolved.pathname}${resolved.search}${resolved.hash}` : null;
+  if (resolved.origin !== appOrigin || !isPath(resolved.pathname)) return null;
+  return `${resolved.pathname}${resolved.search}${resolved.hash}`;
 }
 
-/** The auth service's endpoints, at the fixed paths its PLAN 1.6 gives them, so no discovery request is needed. */
-function authServerMetadata(issuer: string): oauth.AuthorizationServer {
-  return {
-    issuer,
-    authorization_endpoint: `${issuer}/authorize`,
-    token_endpoint: `${issuer}/token`,
-    jwks_uri: `${issuer}/.well-known/jwks.json`,
-    revocation_endpoint: `${issuer}/revoke`,
-    end_session_endpoint: `${issuer}/sign-out`,
-    id_token_signing_alg_values_supported: ["ES256"],
-  };
+function isPath(value: string): boolean {
+  return value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\");
 }
 
-function checkedSettings(options: AuthClientOptions) {
+/** Whether the browser says the request came from the app's own pages (or it's not a browser that says). */
+function isFromThisApp(request: Request): boolean {
+  const site = request.headers.get("Sec-Fetch-Site");
+  return site === null || site === "same-origin" || site === "none";
+}
+
+interface Settings {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  callbackPath: string;
+  sessionSecret: string;
+  sessionCookieName: string;
+  refreshAfterSeconds: number;
+  fetch: typeof fetch;
+}
+
+function checkedSettings(options: AuthClientOptions): Settings {
   const issuer = new URL(options.issuer);
   if (issuer.href !== `${issuer.origin}/` || !["https:", "http:"].includes(issuer.protocol)) {
     throw new Error("The issuer must be the auth service's origin, such as https://auth.questionablefocus.com");
@@ -344,11 +221,10 @@ function checkedSettings(options: AuthClientOptions) {
     throw new Error("The issuer must be https, except on localhost");
   }
   const callbackPath = options.callbackPath ?? "/auth/callback";
-  if (pathOnThisApp(callbackPath, "https://app.invalid") !== callbackPath)
-    throw new Error("callbackPath must be a path");
+  if (!isPath(callbackPath)) throw new Error("callbackPath must be a path on the app, such as /auth/callback");
   const sessionSecret = options.sessionSecret ?? options.clientSecret;
-  if (!options.clientSecret || sessionSecret.length < MIN_SECRET_LENGTH) {
-    throw new Error(`The client secret (or sessionSecret) must be at least ${MIN_SECRET_LENGTH} characters`);
+  if ([options.clientSecret, sessionSecret].some((secret) => !secret || secret.length < MIN_SECRET_LENGTH)) {
+    throw new Error(`The client secret (and any sessionSecret) must be at least ${MIN_SECRET_LENGTH} characters`);
   }
   const sessionCookieName = options.sessionCookieName ?? `__Host-${options.clientId}_session`;
   if (!/^__Host-[\w-]+$/.test(sessionCookieName)) throw new Error("The session cookie's name must start with __Host-");
@@ -363,14 +239,15 @@ function checkedSettings(options: AuthClientOptions) {
     callbackPath,
     sessionSecret,
     sessionCookieName,
-    signInCookieName: `${sessionCookieName}_sign_in`,
     refreshAfterSeconds,
-    fetch: options.fetch ?? ((input, init) => fetch(input, init)),
+    fetch: options.fetch ?? (async (input, init) => fetch(input, init)),
   };
 }
 
-function withoutSecrets({ accountId, email, emailVerified, name, picture }: StoredSession): Session {
-  return { accountId, email, emailVerified, name, picture };
+function sessionCheck(session: Session | null, setCookie?: string): SessionCheck {
+  const headers = new Headers();
+  if (setCookie) headers.append("Set-Cookie", setCookie);
+  return { session, headers };
 }
 
 function redirect(location: string, cookies: string[]): Response {

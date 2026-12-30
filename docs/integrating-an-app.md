@@ -107,7 +107,7 @@ route("auth/callback", "routes/auth.callback.tsx"),
 route("auth/sign-out", "routes/auth.sign-out.ts"),
 ```
 
-**`/auth/sign-in`** sends the person to the auth service. Link to it with the page to come back to, `/auth/sign-in?return_to=<path>`, or pass `{ returnTo }`. Anything but a path on the app itself (an absolute URL, `//…`, `/\…`) comes back to `/` instead.
+**`/auth/sign-in`** sends the person to the auth service. Link to it with the page to come back to, `/auth/sign-in?return_to=<path>`, or pass `{ returnTo }`. Anything but a path on the app itself (an absolute URL, `//…`, `/\…`, or anything that resolves to one, such as `/.//…`) comes back to `/` instead.
 
 ```ts
 // app/routes/auth.sign-in.ts
@@ -140,7 +140,7 @@ export default function SignInFailed() {
 }
 ```
 
-**`/auth/sign-out`** signs out of this app only, from a POST (a form with a "Sign out" button). It revokes the session at the auth service's `/revoke`, clears the cookie and redirects to `redirectTo` (a path on the app). Cross-site POSTs are refused. The auth service then asks "Continue as … / Not you?" at the next sign-in from that browser, so the next person on a shared device isn't signed in as the last one. If the auth service can't be reached, the cookie is cleared anyway.
+**`/auth/sign-out`** signs out of this app only, from a POST by the app's own pages (a form with a "Sign out" button). It revokes the session at the auth service's `/revoke`, clears the cookie and redirects to `redirectTo` (a path on the app). Anything else, a GET or a POST from another site (even another of our apps), is refused with a 403. The auth service then asks "Continue as … / Not you?" at the next sign-in from that browser, so the next person on a shared device isn't signed in as the last one. If the auth service can't be reached, the cookie is cleared anyway.
 
 ```ts
 // app/routes/auth.sign-out.ts
@@ -155,7 +155,7 @@ The signed-out page should offer "Sign out of all Questionable Focus apps", a li
 
 `auth.getSession(request)` returns `{ session, headers }`. `session` is `{ accountId, email, emailVerified, name, picture }` or null (`name` and `picture` may be null). `headers` holds any `Set-Cookie` the response **must** carry.
 
-Once the session is older than 15 minutes (`refreshAfterSeconds`), `getSession` checks it with the auth service by refreshing it, and the auth service replaces the refresh token. The new token is only in `headers`: a response that drops them leaves the browser with the old one, which the auth service treats as reuse once it's 30 seconds old, signing the person out of the app. So set the headers on every response, which one root middleware does for the whole app:
+Once the session is older than 15 minutes (`refreshAfterSeconds`), `getSession` checks it with the auth service by refreshing it, and the auth service replaces the refresh token. The new token is only in `headers`: a response that drops them leaves the browser with the old one, which the auth service treats as reuse once it's 30 seconds old, signing the person out of the app. So set the headers on every response, which one root middleware does for the whole app. Add them with `addSessionCookies`, which leaves out any cookie the response sets itself: when someone signs out (or back in) just as their session is due a check, the middleware refreshes the old session on the way in, and the sign-out's cleared cookie must win over it.
 
 ```ts
 // app/lib/session-context.ts
@@ -167,13 +167,14 @@ export const sessionContext = createContext<Session | null>(null);
 
 ```ts
 // app/root.tsx
+import { addSessionCookies } from "@questionablefocus/auth-client";
+
 export const middleware: Route.MiddlewareFunction[] = [
   async ({ request, context }, next) => {
     const check = await authClient()?.getSession(request);
     context.set(sessionContext, check?.session ?? null);
     const response = await next();
-    for (const setCookie of check?.headers.getSetCookie() ?? []) response.headers.append("Set-Cookie", setCookie);
-    return response;
+    return check ? addSessionCookies(response, check.headers) : response;
   },
 ];
 ```
@@ -190,7 +191,8 @@ What `getSession` does:
 - **Within 15 minutes of the last check**, it trusts the session in the cookie, with no request to the auth service.
 - **After that**, it refreshes. The auth service checks the account still exists, the person hasn't signed out of all apps or switched account ("Not you?"), and the app still lets them in. If so, the session goes on, with a new cookie. If not (`invalid_grant`), the person is signed out of the app: `session` is null and the cookie is cleared. So "Sign out of all apps" reaches the app within 15 minutes.
 - **If the auth service can't be reached** (or answers anything else), it neither trusts nor ends the session: `session` is null for this request, the cookie stays, and the next request tries again. The failure is logged.
-- **A cookie it can't open** (tampered with, or sealed with an old secret) is cleared.
+- **If the auth service replaced the refresh token but the new ID token can't be checked** (its keys couldn't be fetched), it keeps the new refresh token, still due a check, and `session` is null for this request.
+- **A cookie it can't open** (tampered with, sealed with an old secret, or past its 30 days) is cleared.
 
 Two requests refreshing at once are fine: the auth service gives both the same new refresh token for 30 seconds.
 
@@ -238,9 +240,9 @@ An app upgrades by changing the tag in its `package.json` and running `pnpm inst
 ## Rules for app authors
 
 - **Key the app's data on `session.accountId` only**, never on `email`. The account ID is the same in every Questionable Focus app and never reused; an email address can change, and two accounts can have held the same one. `emailVerified` says whether the provider confirmed the address.
-- **Set `getSession`'s `headers` on every response**, or refreshed sessions are lost (see [Read the session](#5-read-the-session)).
+- **Set `getSession`'s `headers` on every response, with `addSessionCookies`**, or refreshed sessions are lost, and a sign-out can be undone by the session refreshed on its way in (see [Read the session](#5-read-the-session)).
 - **Never cache a page for one person as everyone's.** Signed-in pages are per person.
-- **Only sign out from a POST**, with `auth.signOut`, from the app's own pages.
+- **Only sign out from a POST**, with `auth.signOut`, from the app's own pages (it refuses anything else).
 - **Send people back to paths on the app only.** The client already refuses anything else as `returnTo` and `redirectTo`; don't build redirects around it.
 - **Keep the client secret secret**: a Worker secret only, never in the repo, `vars`, logs, chat or issues. Don't log tokens or cookies.
 - **Use `__Host-` cookies** (the client insists on it for its own), and don't give its cookies a `Domain`: each app's session belongs to that app alone.

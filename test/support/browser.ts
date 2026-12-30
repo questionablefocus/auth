@@ -1,5 +1,6 @@
 import { exports } from "cloudflare:workers";
 
+import { CookieJar } from "./cookie-jar";
 import { attributesOf, textOf } from "./html";
 
 /** The origin Worker tests send requests to. The WorkOS emulator may redirect back to it (test/global-setup.ts). */
@@ -11,7 +12,7 @@ export const TEST_ORIGIN = "https://auth.test";
  * (from the documentation range), so rate limits count each person separately, as they do in production.
  */
 export class TestBrowser {
-  readonly #cookies = new Map<string, string>();
+  readonly #cookies = new CookieJar();
 
   /** The browser's IP address, as Cloudflare reports it to the Worker. */
   constructor(readonly ipAddress = randomDocumentationAddress()) {}
@@ -37,9 +38,8 @@ export class TestBrowser {
   async #send(pathOrUrl: string, init: RequestInit): Promise<Response> {
     const headers = new Headers(init.headers);
     headers.set("CF-Connecting-IP", this.ipAddress);
-    if (this.#cookies.size > 0) {
-      headers.set("Cookie", Array.from(this.#cookies, ([name, value]) => `${name}=${value}`).join("; "));
-    }
+    const cookies = this.#cookies.header();
+    if (cookies) headers.set("Cookie", cookies);
     const response = await exports.default.fetch(new URL(pathOrUrl, TEST_ORIGIN), {
       ...init,
       headers,
@@ -51,13 +51,7 @@ export class TestBrowser {
 
   /** Keeps cookies as if the service had just sent these `Set-Cookie` headers. */
   acceptCookies(setCookies: string[]): void {
-    for (const setCookie of setCookies) {
-      const [pair = "", ...attributes] = setCookie.split(";");
-      const [name = "", ...value] = pair.trim().split("=");
-      const expired = attributes.some((attribute) => attribute.trim().toLowerCase() === "max-age=0");
-      if (expired) this.#cookies.delete(name);
-      else this.#cookies.set(name, value.join("="));
-    }
+    this.#cookies.accept(setCookies);
   }
 }
 

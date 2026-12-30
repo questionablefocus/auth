@@ -60,6 +60,15 @@ export async function signInOnPage(
   return browser.get(callbackUrl);
 }
 
+/**
+ * A signed-in person follows an app's link to /authorize and continues to the app: straight back for an account that's
+ * used the app, or by pressing Continue. Returns the redirect to the app's callback.
+ */
+export async function continueToApp(browser: TestBrowser, authorizeUrl: string): Promise<Response> {
+  const authorizePage = await browser.get(authorizeUrl);
+  return authorizePage.status === 302 ? authorizePage : press(browser, authorizeUrl, "continue");
+}
+
 /** Presses "Continue" or "Not you?" on the "Continue to <app> as …" page at `authorizeUrl`. */
 export async function press(browser: TestBrowser, authorizeUrl: string, intent: "continue" | "not-you") {
   const csrf = await hiddenFieldValue(await browser.get(authorizeUrl), "csrf");

@@ -1,9 +1,12 @@
+import { type Session, SignInError } from "./auth-service.ts";
+export { SignInError };
+export type { Session, SignInProblem } from "./auth-service.ts";
 export interface AuthClientOptions {
     /** The auth service's origin, such as `https://auth.questionablefocus.com`. */
     issuer: string;
     /** The app's ID in the auth service's registry (`app/apps.ts`). */
     clientId: string;
-    /** The app's client secret: the `<APP>_CLIENT_SECRET` set on both Workers. */
+    /** The app's client secret: the `<APP>_CLIENT_SECRET` set on both Workers, at least 32 characters. */
     clientSecret: string;
     /** The path of the app's callback route, registered for it in the auth service. Defaults to `/auth/callback`. */
     callbackPath?: string;
@@ -22,18 +25,9 @@ export interface AuthClientOptions {
     /** How requests reach the auth service: the global `fetch` unless a test says otherwise. */
     fetch?: typeof fetch;
 }
-/** Who's signed in. Key the app's data on `accountId` only, never on `email`, which can change. */
-export interface Session {
-    /** The account ID (the ID token's `sub`): the same in every Questionable Focus app, and never reused. */
-    accountId: string;
-    email: string;
-    emailVerified: boolean;
-    name: string | null;
-    picture: string | null;
-}
 export interface SessionCheck {
     session: Session | null;
-    /** `Set-Cookie` headers the response must carry: a refreshed session, or a cleared one. */
+    /** `Set-Cookie` headers the response must carry (see `addSessionCookies`): a refreshed session, or a cleared one. */
     headers: Headers;
 }
 export interface AuthClient {
@@ -56,8 +50,8 @@ export interface AuthClient {
      */
     getSession(request: Request): Promise<SessionCheck>;
     /**
-     * Signs out of this app only, from a POST: revokes the session with the auth service, clears its cookie and
-     * redirects to `redirectTo` (a path on this app, `/` by default).
+     * Signs out of this app only, from a same-origin POST: revokes the session with the auth service, clears its cookie
+     * and redirects to `redirectTo` (a path on this app, `/` by default). Anything else is refused (403).
      */
     signOut(request: Request, options?: {
         redirectTo?: string;
@@ -65,16 +59,10 @@ export interface AuthClient {
     /** The auth service's "Sign out of all Questionable Focus apps?" page, coming back to this app's home page. */
     signOutOfAllAppsUrl(request: Request): string;
 }
-/** Why a sign-in couldn't finish. */
-export type SignInProblem = 
-/** The sign-in took too long or was already used, or started in another browser: start again. */
-"expired"
-/** The callback doesn't belong to the sign-in this browser started. */
- | "mismatched"
-/** The auth service sent back an OAuth error instead of a code. */
- | "refused";
-export declare class SignInError extends Error {
-    readonly problem: SignInProblem;
-    constructor(problem: SignInProblem, message: string);
-}
 export declare function createAuthClient(options: AuthClientOptions): AuthClient;
+/**
+ * Adds a session check's `Set-Cookie` headers to `response`, except for cookies the response sets itself: a sign-in
+ * or sign-out route's own session cookie must win over the session the check refreshed on the way in. Use it in the
+ * root middleware, so every response carries them.
+ */
+export declare function addSessionCookies(response: Response, headers: Headers): Response;

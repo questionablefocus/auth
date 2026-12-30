@@ -34,7 +34,7 @@ importers:
         specifier: ^1.66.1
         version: 1.66.1
       '@questionablefocus/auth-client':
-        specifier: link:packages/client
+        specifier: workspace:*
         version: link:packages/client
       '@react-router/dev':
         specifier: ^8.5.5
@@ -81,6 +81,12 @@ importers:
       wrangler:
         specifier: ^4.177.0
         version: 4.177.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))
+
+  packages/client:
+    dependencies:
+      oauth4webapi:
+        specifier: ^3.8.9
+        version: 3.8.9
 
 packages:
 
