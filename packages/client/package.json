@@ -30,6 +30,10 @@
   "publishConfig": {
     "registry": "https://npm.pkg.github.com"
   },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build"
+  },
   "dependencies": {
     "oauth4webapi": "^3.8.9"
   }

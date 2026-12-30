@@ -32,6 +32,8 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME doesn't match packages/client/package.json, which says $version: tag the commit that bumps it, as client-v$version."
             exit 1
           fi
+      # Catches tagging the wrong commit by mistake. It isn't a security boundary: a branch can carry its own copy of
+      # this workflow.
       - name: Check the tagged commit is on main
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
@@ -42,11 +44,11 @@ jobs:
         with:
           registry-url: https://npm.pkg.github.com
           scope: "@questionablefocus"
-      # Both build the client first (pnpm client:build), so what's published is the build they checked: the Worker
-      # tests include the client's own (test/app-client.test.ts, test/fake-issuer.test.ts).
+      # The Worker tests include the client's own (test/app-client.test.ts, test/fake-issuer.test.ts).
       - run: pnpm typecheck
       - run: pnpm test
-      # The registry refuses a version that's already published, so a repeated tag fails here.
+      # pnpm publish builds the package first (its prepack script). The registry refuses a version that's already
+      # published, so a repeated tag fails here.
       - name: Publish to GitHub Packages
         working-directory: packages/client
         # The tag was checked above; pnpm's own Git checks expect a branch, and a tag checkout has none.

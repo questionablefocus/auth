@@ -6,7 +6,7 @@
     "dev": "react-router dev",
     "dev:workos": "workos-emulate --interactive --seed workos-emulate.config.yaml",
     "build": "react-router build",
-    "client:build": "rm -rf packages/client/dist && tsc -p packages/client/tsconfig.build.json",
+    "client:build": "pnpm --filter @questionablefocus/auth-client build",
     "preview": "pnpm build && vite preview",
     "typegen": "wrangler types && react-router typegen",
     "typecheck": "pnpm client:build && pnpm typegen && tsc -b",

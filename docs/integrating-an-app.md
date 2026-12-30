@@ -45,7 +45,7 @@ The app also needs the auth service's origin. It isn't secret, so it goes in `va
 
 ## 3. Install the client
 
-The client is published to GitHub Packages' npm registry, as `@questionablefocus/auth-client`. The package is private (see [who can install it](#who-can-install-it)), so installing it needs a GitHub token with `read:packages` that can read it. (Even a public package would need one: GitHub Packages doesn't serve npm packages anonymously.) Everything else still comes from npm.
+The client is published to GitHub Packages' npm registry, as `@questionablefocus/auth-client`. The package is private (see [who can install it](#who-can-install-it)), so installing it needs a GitHub token with `read:packages` that can read it. (Even a public package would need one: GitHub Packages doesn't serve npm packages anonymously.) Everything else still comes from npm. Without `NODE_AUTH_TOKEN`, pnpm commands warn that they can't fill it in, and carry on.
 
 **`.npmrc`**, committed at the app's root, sends the `@questionablefocus` scope to GitHub Packages and reads the token from the environment (never commit a token):
 
@@ -54,7 +54,7 @@ The client is published to GitHub Packages' npm registry, as `@questionablefocus
 //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
 ```
 
-**Locally**, use your GitHub CLI login, once it has the `read:packages` scope (you need read access to this repo):
+**Locally**, use your GitHub CLI login, once it has the `read:packages` scope (you need access to this repo):
 
 ```sh
 gh auth refresh -s read:packages          # once
@@ -81,7 +81,7 @@ jobs:
 
 An `env` on a step that uses a composite action reaches the action's own steps, so the setup action's `pnpm install` gets it. A job's `permissions` replace the workflow's, so add `packages: read` to every job that installs: tests, end-to-end, deploys and any cache-warming job alike. Dependabot's PRs run the same jobs, with the same token. The token can read the package only once the app's repo has been granted access to it (see [who can install it](#who-can-install-it)).
 
-**Dependabot** needs its own token to see new versions. Add a registry to `.github/dependabot.yml` and list it in the npm update:
+**Dependabot** needs nothing extra: it reads GitHub Packages with its own token for any repo the package grants Read (the same grant CI needs), so it raises PRs for new client versions once that's in place. If its npm update jobs ever fail to reach the package, give it a token explicitly: a `registries` entry in `.github/dependabot.yml`, listed in the npm update,
 
 ```yaml
 registries:
@@ -97,7 +97,7 @@ updates:
     # ...as now
 ```
 
-Then save a token as a **Dependabot** secret named `PACKAGES_READ_TOKEN` in the app's repo (Settings → Secrets and variables → Dependabot, not Actions): a classic personal access token with only the `read:packages` scope (GitHub Packages doesn't take fine-grained tokens), made by someone with read access to this repo, with an expiry, renewed before it lapses. Dependabot then raises PRs for new client versions, and the `.npmrc` scope keeps it looking for `@questionablefocus` packages on GitHub Packages only.
+and a **Dependabot** secret `PACKAGES_READ_TOKEN` in the app's repo (Settings → Secrets and variables → Dependabot, not Actions): a classic personal access token with only `read:packages` (GitHub Packages doesn't take fine-grained tokens), made by someone with access to this repo, with an expiry.
 
 Make one client per isolate, from the Worker's env:
 
@@ -364,13 +364,13 @@ The client is released by publishing it to GitHub Packages, which `.github/workf
 
 A version is published once: the registry refuses one it already has, so pushing a tag again fails the workflow. Fix a bad release with a new version, never by moving a tag.
 
-An app upgrades with `pnpm add @questionablefocus/auth-client@^0.2.0` (before 1.0, `^0.1.0` doesn't reach `0.2.0`), or gets patches from `pnpm update` or Dependabot, once its registry is set up (see [Install the client](#3-install-the-client)). The client's own dependency, `oauth4webapi`, is a caret range, so apps get its fixes from their own lockfile updates.
+An app upgrades with `pnpm add @questionablefocus/auth-client@^0.2.0` (before 1.0, `^0.1.0` doesn't reach `0.2.0`), or gets patches from `pnpm update` or Dependabot. The client's own dependency, `oauth4webapi`, is a caret range, so apps get its fixes from their own lockfile updates.
 
 ### Who can install it
 
-The package is private, and stays private: GitHub publishes a new package as private, and a package made public can never be made private again, while this repo is going private. Being linked to this repo (`repository` in its `package.json`), it inherits this repo's access, so people who can read this repo can install it with their own token, and so can a Dependabot token one of them made.
+The package is private, and stays private: GitHub publishes a new package as private, and a package made public can never be made private again, while this repo is going private. Being linked to this repo (`repository` in its `package.json`), it inherits this repo's access (its collaborators, teams and org members, not the public while the repo is public), so those people can install it with their own token.
 
-Apps' CI installs it with the workflow's `GITHUB_TOKEN`, which can only read the package once the app's repo is granted access. After the package's first publish, an org owner opens it (`github.com/orgs/questionablefocus/packages/npm/package/auth-client`), goes to "Package settings" → "Manage Actions access", and adds hiking and dailies with the Read role. A new app's repo is added the same way. Don't change its visibility.
+Apps' CI and Dependabot install it with their own `GITHUB_TOKEN`, which can only read the package once the app's repo is granted access. After the package's first publish, an org owner opens it (`github.com/orgs/questionablefocus/packages/npm/package/auth-client`), goes to "Package settings" → "Manage Actions access", and adds hiking and dailies with the Read role. A new app's repo is added the same way. Don't change its visibility. While an app's repo is public, workflows from its forks' pull requests may be able to read the package too: that's acceptable while the client's source is public here, but worth knowing once it isn't.
 
 ## Rules for app authors
 

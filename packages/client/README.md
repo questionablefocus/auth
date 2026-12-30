@@ -17,4 +17,4 @@ export NODE_AUTH_TOKEN=$(gh auth token)
 pnpm add @questionablefocus/auth-client@^0.1.0
 ```
 
-CI and Dependabot need a token too. See [docs/integrating-an-app.md](https://github.com/questionablefocus/auth/blob/main/docs/integrating-an-app.md) for those, how to use the client, and how it's released. It's built from `src/` with `pnpm client:build` at the repo root, and published by tagging the repo `client-v<version>`.
+See [docs/integrating-an-app.md](https://github.com/questionablefocus/auth/blob/main/docs/integrating-an-app.md) for CI, how to use the client, and how it's released.
