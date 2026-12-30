@@ -18,7 +18,7 @@ describe("GET /api/health", () => {
     const report = await response.json<HealthReport>();
     expect(report.status).toBe("ok");
     expect(report.environment).toBe("production");
-    expect(report.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(report.commit).toMatch(/^([0-9a-f]{40}|dev)$/);
     expect(report.version).toHaveProperty("id");
   });
 });

@@ -21,14 +21,14 @@ Planned:
 
 ## Architecture
 
-A [React Router](https://reactrouter.com) v8 app (framework mode, server-rendered) running as a Cloudflare Worker, with Tailwind. Same stack, scripts and CI as hiking and dailies. Production is served only from the custom domain `auth.questionablefocus.com` (`workers_dev` is off).
+A [React Router](https://reactrouter.com) v8 app (framework mode, server-rendered) running as a Cloudflare Worker, with Tailwind. Same stack, scripts and CI as hiking and dailies. Production is served only from the custom domain `auth.questionablefocus.com` (`workers_dev` and `preview_urls` are off, so there are no workers.dev or version preview URLs).
 
 Code layout: `app/` is the React Router app (routes in `app/routes.ts`, `GET /api/health` in `app/routes/api.health.ts`), `workers/app.ts` is the Worker entry, `test/` the Worker tests and `e2e/` the Playwright tests.
 
 | Endpoint | Returns |
 |---|---|
 | `GET /` | The placeholder home page |
-| `GET /api/health` | `{ "status": "ok", "environment": "production", "commit": "<sha>", "version": { "id", "deployedAt" } }`, never cached. `commit` is the Git commit the build came from (`APP_COMMIT_SHA` in CI, `git rev-parse HEAD` locally) |
+| `GET /api/health` | `{ "status": "ok", "environment": "production", "commit": "<sha>", "version": { "id", "deployedAt" } }`, never cached. `commit` is the Git commit the build came from (`APP_COMMIT_SHA` in CI, `git rev-parse HEAD` locally, `dev` outside a Git checkout) |
 
 Server code reads bindings with `import { env } from "cloudflare:workers"`. `pnpm typegen` writes their types to `worker-configuration.d.ts` (gitignored). The Cloudflare Vite plugin is kept on v1, as in the sibling repos: v2 needs `cloudflare.config.ts` and the `cf` CLI, and Wrangler can't deploy its builds.
 
@@ -71,7 +71,7 @@ There are no local secrets yet. `.dev.vars.example` will list them, with emulato
 
 A single **CI result** check sums them up (skipped checks pass), so it's the only check branch protection needs. A docs-only PR runs none of them. Superseded PR runs are cancelled. There are no PR previews yet.
 
-**Merging to `main`.** CI doesn't repeat the checks, because the PR ran them. It compares the merge with the commit production runs (from `/api/health`). If anything that can change production differs, CI deploys to https://auth.questionablefocus.com and checks that `/api/health` reports the new commit. Docs, the tests (`test/`, `e2e/` and their config) and `dependabot.yml` don't count. When `pnpm-lock.yaml` changes, CI also caches the Playwright browser on `main`, because PR runs can only restore caches from `main` or their own branch.
+**Merging to `main`.** CI doesn't repeat the checks, because the PR ran them. It compares the merge with the commit production runs (from `/api/health`). If anything that can change production differs, CI deploys to https://auth.questionablefocus.com and checks that `/api/health` reports the new commit. Docs, the tests (`test/`, `e2e/` and their config) and `dependabot.yml` don't count. When `pnpm-lock.yaml` or the Playwright browser action changes, CI also caches the Playwright browser on `main`, because PR runs can only restore caches from `main` or their own branch.
 
 ### GitHub secret
 
@@ -86,4 +86,4 @@ D1 permissions join these with A2. The account ID is set in `wrangler.jsonc`, so
 
 ### Dependency updates
 
-Dependabot opens weekly grouped PRs for npm packages and GitHub Actions (`.github/dependabot.yml`). Major versions of `@cloudflare/vite-plugin` are ignored (see Architecture).
+Dependabot opens weekly grouped PRs for npm packages and GitHub Actions (`.github/dependabot.yml`). Actions are pinned to commit SHAs, and Dependabot keeps the pins up to date. Major versions of `@cloudflare/vite-plugin` are ignored (see Architecture).

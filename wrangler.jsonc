@@ -11,9 +11,10 @@
   "upload_source_maps": true,
   "version_metadata": { "binding": "VERSION_METADATA" },
 
-  // Production is served only from the custom domain. Previews get their own workers.dev URLs.
+  // Production is served only from the custom domain. No preview URLs until PR previews get their own `previews`
+  // block, WorkOS staging and D1 (a later roadmap item).
   "workers_dev": false,
-  "preview_urls": true,
+  "preview_urls": false,
   "routes": [{ "pattern": "auth.questionablefocus.com", "custom_domain": true }],
 
   "vars": {
