@@ -44,6 +44,16 @@ export interface SessionCheck {
   headers: Headers;
 }
 
+export interface SignedIn {
+  /** Who just signed in: the session the response starts. */
+  session: Session;
+  /**
+   * The redirect back to the page the sign-in started from, setting the session cookie. The app returns it, and may
+   * first add its own `Set-Cookie` headers or point `Location` at another path on the app.
+   */
+  response: Response;
+}
+
 export interface AuthClient {
   /**
    * Starts a sign-in: a redirect to the auth service's `/authorize`. Afterwards the person comes back to `returnTo`
@@ -51,11 +61,13 @@ export interface AuthClient {
    */
   signIn(request: Request, options?: { returnTo?: string }): Promise<Response>;
   /**
-   * Finishes a sign-in at the callback route: starts the app's session and redirects to the page the sign-in started
-   * from. Throws a `SignInError` when the sign-in can't finish (the app shows a page saying so, with a link to try
-   * again), and other errors when the auth service can't be reached.
+   * Finishes a sign-in at the callback route: who signed in, and the response that starts the app's session and
+   * redirects to the page the sign-in started from. The person is signed in to the app only once the app returns that
+   * response, so anything the app must do at sign-in goes between the two, and an error there leaves them signed out.
+   * Throws a `SignInError` when the sign-in can't finish (the app shows a page saying so, with a link to try again),
+   * and other errors when the auth service can't be reached.
    */
-  handleCallback(request: Request): Promise<Response>;
+  handleCallback(request: Request): Promise<SignedIn>;
   /**
    * Who's signed in, checked with the auth service once the last check is older than `refreshAfterSeconds`. The
    * response must carry `headers`, or the refreshed session is lost and the person is signed out at the next check.
@@ -161,7 +173,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
         throw new SignInError("expired", "No sign-in in progress in this browser, or it took too long");
       }
       const { session, refreshToken } = await auth.exchangeCode(new URL(request.url), callbackUrl(request), signIn);
-      return redirect(signIn.returnTo, [signInCookie.cleared, await startedSession(session, refreshToken)]);
+      const response = redirect(signIn.returnTo, [signInCookie.cleared, await startedSession(session, refreshToken)]);
+      return { session, response };
     },
 
     async getSession(request) {

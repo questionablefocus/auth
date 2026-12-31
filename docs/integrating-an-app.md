@@ -222,7 +222,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 }
 ```
 
-**`/auth/callback`** finishes it: it checks `state` against the browser's sign-in cookie, exchanges the code (with the PKCE verifier and the client secret), verifies the ID token (its ES256 signature against the auth service's published keys, `iss`, `aud`, `exp` and `nonce`), starts the session and redirects to the page the sign-in started from. A sign-in that can't finish throws a `SignInError`, whose `problem` is `expired` (it took over 10 minutes, its code was used, or it started in another browser), `mismatched` (the callback isn't this browser's sign-in) or `refused` (the auth service answered with an OAuth error). Show a page saying so, with a link to try again. Other errors (the auth service unreachable) reach the error boundary.
+**`/auth/callback`** finishes it: it checks `state` against the browser's sign-in cookie, exchanges the code (with the PKCE verifier and the client secret), verifies the ID token (its ES256 signature against the auth service's published keys, `iss`, `aud`, `exp` and `nonce`), and returns `{ session, response }`: who signed in, and the redirect to the page the sign-in started from, which starts the session. A sign-in that can't finish throws a `SignInError`, whose `problem` is `expired` (it took over 10 minutes, its code was used, or it started in another browser), `mismatched` (the callback isn't this browser's sign-in) or `refused` (the auth service answered with an OAuth error). Show a page saying so, with a link to try again. Other errors (the auth service unreachable) reach the error boundary.
 
 ```tsx
 // app/routes/auth.callback.tsx
@@ -231,7 +231,7 @@ import { SignInError } from "@questionablefocus/auth-client/errors";
 export async function loader({ request }: Route.LoaderArgs) {
   const auth = await requireAuthClient();
   try {
-    return await auth.handleCallback(request);
+    return (await auth.handleCallback(request)).response;
   } catch (error) {
     if (error instanceof SignInError) return { problem: error.problem };
     throw error;
@@ -246,6 +246,22 @@ export default function SignInFailed() {
   );
 }
 ```
+
+**Acting on the person as they sign in.** An app that must do something at sign-in (claim the device's anonymous player, record a first visit, apply an invite) does it between `handleCallback` and returning `response`, with `session.accountId`. The person is signed in to the app only once the response reaches the browser, because the session cookie is in it. So:
+
+- **If the app's work fails** and the route throws, the person isn't signed in to the app, and the error reaches the error boundary like any other. That suits work the signed-in app depends on: dailies would rather the person stay on the device's anonymous player than sign in without its plays. Signing in again is quick, since they're still signed in to the auth service (the app session that sign-in opened there is never used, and lapses).
+- **If the person should be signed in anyway**, catch the error, log it, and return `response`.
+- **The app may add to `response`**: its own `Set-Cookie` headers (`response.headers.append`), or a different `Location`, which must be a path on the app. It sets the session cookie itself, so don't replace the response or its headers.
+
+```ts
+// in the callback loader, instead of returning the response straight away
+const { session, response } = await auth.handleCallback(request);
+await players.claimOnSignIn(request, session.accountId);
+response.headers.append("Set-Cookie", freshAnonymousPlayerCookie());
+return response;
+```
+
+Keep the `try` around it all, as above: only `handleCallback` throws `SignInError`, so the app's own errors still reach the error boundary.
 
 **`/auth/sign-out`** and **`/auth/sign-out-of-all-apps`** sign out, from a POST by the app's own pages. Anything else, a GET or a POST from another site (even another of our apps), is refused with a 403. Both revoke the app's session at the auth service's `/revoke` and clear the cookie (the cookie is cleared even if the auth service can't be reached). Then:
 

@@ -56,7 +56,7 @@ async function handle(request: Request): Promise<Response> {
 
 async function finishSignIn(request: Request): Promise<Response> {
   try {
-    return await auth.handleCallback(request);
+    return (await auth.handleCallback(request)).response;
   } catch (error) {
     if (!(error instanceof SignInError)) throw error;
     return page("Sign-in failed", `<p>${escapeHtml(error.problem)}</p>`, { status: 400 });

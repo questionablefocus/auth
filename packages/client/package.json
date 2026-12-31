@@ -1,6 +1,6 @@
 {
   "name": "@questionablefocus/auth-client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Signs people in to a Questionable Focus app through auth.questionablefocus.com",
   "license": "UNLICENSED",
   "repository": {

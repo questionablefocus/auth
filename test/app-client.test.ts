@@ -195,7 +195,7 @@ describe("the shared app client, signing in through the auth service", () => {
       const auth = fakeAppAuth();
       const { app, callback } = await callbackFor(auth, await seedPerson());
       const midSignIn = app.request("/");
-      app.accept(await auth.handleCallback(app.request(callback.href)));
+      app.accept((await auth.handleCallback(app.request(callback.href))).response);
       const signedIn = app.request("/");
       app.accept(await auth.signOut(app.request("/auth/sign-out", { method: "POST" })));
 
@@ -291,7 +291,7 @@ async function callbackFor(auth: AuthClient, user: User, signInPath = "/auth/sig
 /** The whole sign-in to the fake app, from `signInPath` to the callback's redirect back into the app. */
 async function signedInToTheApp(auth: AuthClient, user: User, signInPath?: string) {
   const { app, browser, callback } = await callbackFor(auth, user, signInPath);
-  const backInTheApp = app.accept(await auth.handleCallback(app.request(callback.href)));
+  const backInTheApp = app.accept((await auth.handleCallback(app.request(callback.href))).response);
   return { app, browser, backInTheApp };
 }
 
