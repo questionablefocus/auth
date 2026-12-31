@@ -1,34 +1,30 @@
-import { env } from "cloudflare:workers";
-import { afterEach, describe, expect, it } from "vitest";
-
-import type { WorkOSEnv } from "~/lib/workos.server";
+import { describe, expect, it } from "vitest";
 
 import { pageText, TestBrowser } from "./support/browser";
+import { withWorkerSettings } from "./support/env";
 import { pressContinueWith, signInAtWorkOS } from "./support/sign-in";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
-/** The Worker reads `env` on every request, so changing it here changes the WorkOS the Worker talks to. */
-const workosEnv: WorkOSEnv = env;
-const WORKOS_SETTINGS = { WORKOS_API_KEY: workosEnv.WORKOS_API_KEY, WORKOS_API_URL: workosEnv.WORKOS_API_URL };
-
-afterEach(() => {
-  Object.assign(workosEnv, WORKOS_SETTINGS);
-});
-
 describe("sign-in without WorkOS set up", () => {
-  it("shows the sign-in page, but says sign-in isn't available yet rather than failing", async () => {
-    Object.assign(workosEnv, { WORKOS_API_KEY: "" });
-    const browser = new TestBrowser();
-    const signInPage = await pageText(await browser.get("/sign-in"));
+  it.each([
+    ["an API key", { WORKOS_API_KEY: "" }],
+    ["a client ID", { WORKOS_CLIENT_ID: "" }],
+  ])(
+    "without %s, shows the sign-in page, but says sign-in isn't available yet rather than failing",
+    async (_, settings) => {
+      const browser = new TestBrowser();
+      const { signInPage, continued } = await withWorkerSettings(settings, async () => ({
+        signInPage: await pageText(await browser.get("/sign-in")),
+        continued: await pressContinueWith(browser, "google"),
+      }));
 
-    const continued = await pressContinueWith(browser, "google");
-
-    expect(signInPage).toContain("Continue with Google");
-    expect(signInPage).toContain("Continue with Microsoft");
-    expect(continued.status).toBe(503);
-    expect(await pageText(continued)).toContain("Sign-in isn't available yet");
-    expect(browser.cookie("__Host-qf_sign_in")).toBeUndefined();
-  });
+      expect(signInPage).toContain("Continue with Google");
+      expect(signInPage).toContain("Continue with Microsoft");
+      expect(continued.status).toBe(503);
+      expect(await pageText(continued)).toContain("Sign-in isn't available yet");
+      expect(browser.cookie("__Host-qf_sign_in")).toBeUndefined();
+    },
+  );
 });
 
 describe("finishing a sign-in when WorkOS can't help", () => {
@@ -42,9 +38,8 @@ describe("finishing a sign-in when WorkOS can't help", () => {
       await pressContinueWith(browser, "google"),
       await seedWorkOSUser({ email: "ada@example.com" }),
     );
-    Object.assign(workosEnv, settings);
 
-    const callback = await browser.get(callbackUrl);
+    const callback = await withWorkerSettings(settings, () => browser.get(callbackUrl));
 
     expect(callback.status).toBe(503);
     const page = await pageText(callback);

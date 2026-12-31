@@ -4,21 +4,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { appSignInLink, continueToApp } from "./support/app-sign-in";
 import { pageText, TestBrowser } from "./support/browser";
+import { withWorkerSettings } from "./support/env";
 import { attributesOf, textsOf } from "./support/html";
 import { signIn } from "./support/sign-in";
 import { grantInviteOnlyAccess, postRefresh, tokensForFakeApp, type TokenResponse } from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
-
-/** The Worker reads `env` on every request, so changing it here changes which registry the Worker uses. */
-const workerEnv: { APP_ENVIRONMENT: string } = env;
-const APP_ENVIRONMENT = workerEnv.APP_ENVIRONMENT;
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
 afterEach(() => {
   vi.useRealTimers();
-  Object.assign(workerEnv, { APP_ENVIRONMENT });
 });
 
 describe("the “Your apps” dashboard", () => {
@@ -116,9 +112,10 @@ describe("the “Your apps” dashboard", () => {
 
   it("lists only the apps registered in the environment it runs in, so production never shows the test apps", async () => {
     const browser = await signedInHere(await seedWorkOSUser({ email: "ada@example.com" }));
-    Object.assign(workerEnv, { APP_ENVIRONMENT: "production" });
 
-    const html = await (await browser.get("/")).text();
+    const html = await withWorkerSettings({ APP_ENVIRONMENT: "production" }, async () =>
+      (await browser.get("/")).text(),
+    );
 
     expect(await appsListed(html, "more-apps")).toEqual(["Hiking", "Dailies"]);
   });

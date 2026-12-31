@@ -5,10 +5,11 @@ import { expect } from "vitest";
 
 import { appCallback, type AppSignInLink, appSignInLink, continueToApp, FAKE_APP } from "./app-sign-in";
 import { TEST_ORIGIN, TestBrowser } from "./browser";
+import { workerSetting } from "./env";
 import { signIn } from "./sign-in";
 
 /** The fake app's client secret, as vitest.config.ts gives it to the Worker. */
-export const FAKE_APP_SECRET: string = env.FAKE_APP_CLIENT_SECRET || "";
+export const FAKE_APP_SECRET = workerSetting("FAKE_APP_CLIENT_SECRET");
 
 /**
  * Signs `user` in, in a new browser, and continues to the fake app, as far as the app's callback. Returns the code it was sent, the link
