@@ -27,6 +27,12 @@ const TEST_SIGNING_KEYS = {
   ],
 };
 
+/**
+ * Lower rate limits than wrangler.jsonc's (60 and 600 a minute), so a test reaches one in a few dozen requests. The
+ * namespace IDs are wrangler.jsonc's; only the limits differ.
+ */
+const TEST_RATE_LIMITS = { signInRequests: 20, appServerRequests: 30 };
+
 /** Without it the client would quietly use the real WorkOS API. test/global-setup.ts provides it. */
 function requireEmulatorUrl(url: string | undefined): string {
   if (!url) throw new Error("No WorkOS emulator URL: is test/global-setup.ts still in test.globalSetup?");
@@ -41,6 +47,13 @@ export default defineConfig({
       wrangler: { configPath: "./build/server/wrangler.json" },
       remoteBindings: false,
       miniflare: {
+        ratelimits: {
+          SIGN_IN_REQUESTS: { namespace_id: "3001", simple: { limit: TEST_RATE_LIMITS.signInRequests, period: 60 } },
+          APP_SERVER_REQUESTS: {
+            namespace_id: "3003",
+            simple: { limit: TEST_RATE_LIMITS.appServerRequests, period: 60 },
+          },
+        },
         bindings: {
           // The development app registry, with the fake apps the tests sign in to. Tests of production switch it.
           APP_ENVIRONMENT: "development",
@@ -66,5 +79,6 @@ export default defineConfig({
     include: ["test/**/*.test.ts"],
     globalSetup: ["test/global-setup.ts", "test/fake-issuer-setup.ts"],
     setupFiles: ["test/support/apply-migrations.ts"],
+    provide: { rateLimits: TEST_RATE_LIMITS },
   },
 });

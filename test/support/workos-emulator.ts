@@ -31,6 +31,19 @@ export async function updateWorkOSUser(changes: UpdateUserOptions): Promise<void
   await emulator.userManagement.updateUser(changes);
 }
 
+/**
+ * Deletes the person's WorkOS user and creates a new one with the same email and name, as when someone deletes their
+ * account at WorkOS and signs up again. Returns the new user.
+ */
+export async function recreateWorkOSUser(user: User): Promise<User> {
+  await emulator.userManagement.deleteUser(user.id);
+  return emulator.userManagement.createUser({
+    email: user.email,
+    firstName: user.firstName ?? undefined,
+    lastName: user.lastName ?? undefined,
+  });
+}
+
 /** The person's WorkOS sessions that haven't ended. */
 export async function activeWorkOSSessionsOf(user: User) {
   const sessions = await emulator.userManagement.listSessions(user.id);

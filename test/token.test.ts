@@ -14,7 +14,6 @@ import {
 } from "./support/app-sign-in";
 import { TEST_ORIGIN, TestBrowser } from "./support/browser";
 import { type WorkerSettingChanges, withWorkerSettings, workerSetting } from "./support/env";
-import { waitForTimeInThisRateLimitMinute } from "./support/rate-limits";
 import { signIn, signOut } from "./support/sign-in";
 import {
   codeForFakeApp,
@@ -25,7 +24,7 @@ import {
   tokensForInviteOnlyApp,
   verifiedIdToken,
 } from "./support/token";
-import { seedWorkOSUser } from "./support/workos-emulator";
+import { recreateWorkOSUser, seedWorkOSUser } from "./support/workos-emulator";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -65,17 +64,19 @@ describe("exchanging a code at /token", () => {
 
   it("gives the same account ID every time the person signs in to the app", async () => {
     const ada = await seedWorkOSUser({ email: "ada@example.com" });
-    const first = await codeForFakeApp(ada);
-    const second = await codeForFakeApp(ada);
 
-    const subjects = await Promise.all(
-      [first, second].map(async ({ code, link }) => {
-        const { id_token } = await (await postToToken(tokenRequestFields(code, link))).json<TokenResponse>();
-        return (await verifiedIdToken(id_token)).claims.sub;
-      }),
-    );
+    expect(await accountIdFor(ada)).toBe(await accountIdFor(ada));
+  });
 
-    expect(subjects[0]).toBe(subjects[1]);
+  it("gives a new WorkOS user a new account, even with an earlier user's email: accounts follow WorkOS users", async () => {
+    const ada = await seedWorkOSUser({ email: "ada@example.com" });
+    const adasAccount = await accountIdFor(ada);
+    const newAda = await recreateWorkOSUser(ada);
+
+    const newAdasAccount = await accountIdFor(newAda);
+
+    expect(newAda.email).toBe(ada.email);
+    expect(newAdasAccount).not.toBe(adasAccount);
   });
 
   it("accepts the client secret in the form (client_secret_post)", async () => {
@@ -119,10 +120,11 @@ describe("a code", () => {
     ["another app", {}, INVITE_ONLY_APP],
     ["another callback", { redirect_uri: "http://localhost:9999/auth/callback" }, undefined],
     ["another PKCE verifier", { code_verifier: "a".repeat(43) }, undefined],
-  ])("is refused when redeemed with %s", async (_, fields, client) => {
+  ])("is refused when redeemed with %s, and used up, so guessing can't go on", async (_, fields, client) => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
 
     await expectRefused(await postToToken(tokenRequestFields(code, link, fields), client), 400, "invalid_grant");
+    await expectRefused(await postToToken(tokenRequestFields(code, link)), 400, "invalid_grant");
   });
 
   it("is refused once the person has signed out of the auth service", async () => {
@@ -282,21 +284,6 @@ describe("requests /token refuses", () => {
     await expectRefused(json, 400, "invalid_request");
     expect(get.status).toBe(405);
   });
-
-  it("refuses a sender's 601st request in a minute with Retry-After", async () => {
-    await waitForTimeInThisRateLimitMinute();
-    const sender = new TestBrowser().ipAddress;
-    for (let batch = 0; batch < 10; batch++) {
-      // oxlint-disable-next-line no-await-in-loop -- keep concurrent worker fetches bounded
-      await Promise.all(Array.from({ length: 60 }, sendFrom(sender)));
-    }
-
-    const refused = await sendFrom(sender)();
-
-    expect(refused.status).toBe(429);
-    expect(refused.headers.get("Retry-After")).toBe("60");
-    expect((await sendFrom(new TestBrowser().ipAddress)()).status).toBe(400);
-  });
 });
 
 describe("/userinfo", () => {
@@ -442,6 +429,36 @@ describe("signing keys", () => {
     }
   });
 
+  it("rotate: a new first key signs new tokens, and the old one's still count until it's no longer published", async () => {
+    const [oldKey, newKey] = testSigningKeys().keys;
+    if (!oldKey || !newKey) throw new Error("vitest.config.ts should give the Worker two signing keys");
+    const signedWithOldKey = await accessTokenFor(await seedWorkOSUser({ email: "ada@example.com" }));
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "grace@example.com" }));
+
+    const afterRotation = await withWorkerSettings(
+      { ID_TOKEN_SIGNING_KEYS: JSON.stringify({ keys: [newKey, oldKey] }) },
+      async () => {
+        const tokens = await (await postToToken(tokenRequestFields(code, link))).json<TokenResponse>();
+        return {
+          newIdToken: await verifiedIdToken(tokens.id_token),
+          signedWithNewKey: tokens.access_token,
+          oldAccessToken: await userInfo(signedWithOldKey),
+        };
+      },
+    );
+    const afterRetirement = await withWorkerSettings(
+      { ID_TOKEN_SIGNING_KEYS: JSON.stringify({ keys: [newKey] }) },
+      async () => ({
+        oldAccessToken: await userInfo(signedWithOldKey),
+        newAccessToken: await userInfo(afterRotation.signedWithNewKey),
+      }),
+    );
+
+    expect(afterRotation.newIdToken.header.kid).toBe(newKey.kid);
+    expect(afterRotation.oldAccessToken.status).toBe(200);
+    expect([afterRetirement.oldAccessToken.status, afterRetirement.newAccessToken.status]).toEqual([401, 200]);
+  });
+
   it("fail closed when none is set: no keys published, no-store cache header, and no tokens issued", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
 
@@ -515,10 +532,13 @@ async function jwksWith(settings: WorkerSettingChanges): Promise<unknown> {
   return withWorkerSettings(settings, publishedKeys);
 }
 
-/** POSTs nothing to /token from `sender`'s IP address. */
-function sendFrom(sender: string) {
-  return async () =>
-    exports.default.fetch(`${TEST_ORIGIN}/token`, { method: "POST", headers: { "CF-Connecting-IP": sender } });
+/** The account ID (`sub`) the fake app gets when `user` signs in to it. */
+async function accountIdFor(user: User): Promise<string> {
+  const { code, link } = await codeForFakeApp(user);
+  const { id_token } = await (await postToToken(tokenRequestFields(code, link))).json<TokenResponse>();
+  const { sub } = (await verifiedIdToken(id_token)).claims;
+  if (typeof sub !== "string") throw new Error("The ID token has no sub");
+  return sub;
 }
 
 async function accessTokenFor(user: Parameters<typeof codeForFakeApp>[0]): Promise<string> {
