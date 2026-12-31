@@ -14,6 +14,7 @@ import {
 } from "./support/app-sign-in";
 import { TEST_ORIGIN, TestBrowser } from "./support/browser";
 import { type WorkerSettingChanges, withWorkerSettings, workerSetting } from "./support/env";
+import { waitForTimeInThisRateLimitMinute } from "./support/rate-limits";
 import { signIn, signOut } from "./support/sign-in";
 import {
   codeForFakeApp,
@@ -283,6 +284,7 @@ describe("requests /token refuses", () => {
   });
 
   it("refuses a sender's 601st request in a minute with Retry-After", async () => {
+    await waitForTimeInThisRateLimitMinute();
     const sender = new TestBrowser().ipAddress;
     for (let batch = 0; batch < 10; batch++) {
       // oxlint-disable-next-line no-await-in-loop -- keep concurrent worker fetches bounded

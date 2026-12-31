@@ -14,6 +14,7 @@ import {
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
 import { leaveBrowserAtCheckEmail } from "./support/email-verification";
 import { attributesOf, textsOf } from "./support/html";
+import { waitForTimeInThisRateLimitMinute } from "./support/rate-limits";
 import { isSignedIn, pressContinueWith, requireRedirect, signIn } from "./support/sign-in";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
@@ -222,6 +223,7 @@ describe("an invite-only app", () => {
 
 describe("rate limiting", () => {
   it("refuses an IP address's 61st request to /authorize in a minute with Retry-After", async () => {
+    await waitForTimeInThisRateLimitMinute();
     const browser = new TestBrowser();
     const { url } = await appSignInLink();
     const allowed = await Promise.all(Array.from({ length: 60 }, async () => (await browser.get(url)).status));
@@ -235,6 +237,7 @@ describe("rate limiting", () => {
   });
 
   it("counts an IPv6 /64 network as one sender across case, leading zeros and zone suffixes", async () => {
+    await waitForTimeInThisRateLimitMinute();
     const browser = new TestBrowser("2001:0DB8:0001:0002:3:4:5:6%eth0");
     const { url } = await appSignInLink();
     await Promise.all(Array.from({ length: 60 }, async () => browser.get(url)));
@@ -245,6 +248,7 @@ describe("rate limiting", () => {
   });
 
   it("normalizes dotted and hex IPv4-mapped IPv6 addresses to the same IPv4 sender", async () => {
+    await waitForTimeInThisRateLimitMinute();
     const browser = new TestBrowser("192.0.2.50");
     const { url } = await appSignInLink();
     await Promise.all(Array.from({ length: 60 }, async () => browser.get(url)));
