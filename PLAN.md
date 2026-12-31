@@ -76,8 +76,8 @@ Same stack and conventions as hiking and dailies, so the three repos feel the sa
 |---|---|---|
 | Web and API | **React Router v8 (framework mode) on Workers**, `@cloudflare/vite-plugin`, Tailwind | Server-rendered pages; the OIDC endpoints are resource routes in the same Worker. |
 | Data | **D1** `auth-core` (production) and `auth-preview-core` (previews) | Accounts, app usage, one-time codes, sessions. |
-| Secrets | Worker secrets | `WORKOS_API_KEY`, `SESSION_SECRET`, the ID-token signing key, one secret per registered app. `WORKOS_CLIENT_ID` isn't secret, so it's in `vars`. |
-| Abuse | Workers Rate Limiting binding on `/authorize`, `/token` and the WorkOS callback | Social-only sign-in already rules out password guessing. |
+| Secrets | Worker secrets | `WORKOS_API_KEY`, the ID-token signing key (`ID_TOKEN_SIGNING_KEYS`), one secret per registered app. `WORKOS_CLIENT_ID` isn't secret, so it's in `vars`. |
+| Abuse | Workers Rate Limiting binding on `POST /sign-in`, `/authorize`, `/callback/workos`, `POST /check-email`, `POST /token`, `POST /revoke` and `/userinfo` | Social-only sign-in already rules out password guessing. |
 | Hosting | Custom domain `auth.questionablefocus.com`, Workers Free plan | `/api/health` reports the deployed commit, like the other apps. |
 | Tooling | pnpm, Node 24, TypeScript 7, oxlint, oxfmt, Vitest with `@cloudflare/vitest-plugin`, Playwright | Copied from hiking/dailies, not reinvented. |
 | CI | GitHub Actions: lint/format/typecheck, Worker tests, e2e, one required `CI result` check, deploy on `main` | Public repo, so Actions minutes are free. Same cost-saving rules as hiking (docs-only changes skip CI, superseded runs cancelled). |

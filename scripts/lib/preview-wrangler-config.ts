@@ -1,12 +1,14 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+// Wrangler has no stable programmatic JSONC config reader; unstable_readConfig parses JSONC comments and trailing
+// commas using Wrangler's own config loader without adding a separate dependency.
 import { unstable_readConfig } from "wrangler";
 
 export const WRANGLER_CONFIG_PATH = "wrangler.jsonc";
 const PREVIEW_CONFIG_PATH = ".wrangler/tmp/preview-d1.json";
 
-export type WranglerConfig = ReturnType<typeof unstable_readConfig>;
+type WranglerConfig = ReturnType<typeof unstable_readConfig>;
 
 export function readWranglerConfig(): WranglerConfig {
   return unstable_readConfig({ config: WRANGLER_CONFIG_PATH }, { hideWarnings: true });
@@ -17,18 +19,16 @@ export function readWranglerConfig(): WranglerConfig {
  * `wrangler d1` commands only read top-level bindings, not the `previews` block. Returns the config's path.
  */
 export function writePreviewD1Config(config: WranglerConfig): string {
-  const migrationsDirByBinding = new Map(
-    config.d1_databases.map((database) => [database.binding, path.resolve(database.migrations_dir ?? "migrations")]),
-  );
+  const productionByBinding = new Map(config.d1_databases.map((database) => [database.binding, database]));
   const previewDatabases = (config.previews?.d1_databases ?? []).map((database) => {
-    const migrationsDir = migrationsDirByBinding.get(database.binding);
-    if (!migrationsDir)
-      throw new Error(`Preview database ${database.binding} has no production binding to migrate from`);
+    const production = productionByBinding.get(database.binding);
+    if (!production) throw new Error(`Preview database ${database.binding} has no production binding to migrate from`);
     return {
       binding: database.binding,
       database_name: database.database_name,
       database_id: database.database_id,
-      migrations_dir: migrationsDir,
+      migrations_dir: path.resolve(production.migrations_dir ?? "migrations"),
+      migrations_table: database.migrations_table ?? production.migrations_table,
     };
   });
   mkdirSync(path.dirname(PREVIEW_CONFIG_PATH), { recursive: true });

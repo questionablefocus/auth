@@ -4,7 +4,7 @@ import type { SignInProvider } from "~/lib/sign-in-providers";
 
 import { hiddenFieldValue, TEST_ORIGIN, type TestBrowser } from "./browser";
 
-export const WORKOS_CALLBACK = `${TEST_ORIGIN}/callback/workos`;
+const WORKOS_CALLBACK = `${TEST_ORIGIN}/callback/workos`;
 
 /**
  * Opens the sign-in page (at `signInPath`, which may carry an app sign-in) and presses "Continue with …". Returns the

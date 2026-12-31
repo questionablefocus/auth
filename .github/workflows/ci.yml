@@ -30,13 +30,13 @@ jobs:
       worker-tests: ${{ steps.checks.outputs.worker-tests }}
       e2e: ${{ steps.checks.outputs.e2e }}
       production: ${{ steps.deploy.outputs.production }}
-      playwright-version: ${{ steps.deploy.outputs.playwright-version }}
+      playwright-version: ${{ steps.playwright-version.outputs.playwright-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Main compares with the commit production runs, which can be any earlier commit. The repo is small.
-          fetch-depth: 0
+          # Main compares with the commit production runs, which can be any earlier commit. PRs use the GitHub API.
+          fetch-depth: ${{ github.event_name == 'push' && 0 || 1 }}
       - id: checks
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -49,6 +49,7 @@ jobs:
               - .github/actions/**
             app: &app
               - app/**
+              - public/**
               - workers/**
               - migrations/**
               - scripts/**
@@ -83,7 +84,7 @@ jobs:
         if: github.event_name == 'push'
         run: |
           commit=$(curl -fsS --max-time 10 "$PRODUCTION_URL/api/health" | jq -r '.commit // empty') || true
-          if [ -n "$commit" ] && git cat-file -e "$commit^{commit}" 2> /dev/null; then
+          if [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$commit^{commit}" 2> /dev/null; then
             echo "Production runs $commit."
             echo "commit=$commit" >> "$GITHUB_OUTPUT"
           else
@@ -108,8 +109,22 @@ jobs:
               - "!vitest.config.ts"
               - "!playwright.config.ts"
               - "!workos-emulate.config.yaml"
+              - "!.dev.vars.example"
+              - "!.oxlintrc.json"
+              - "!.oxfmtrc.json"
+              - "!.gitignore"
+              - "!.mcp.json"
               - "!.github/dependabot.yml"
               - "!.github/workflows/publish-client.yml"
+              - "!.github/actions/playwright-browsers/**"
+      - id: playwright-version
+        if: github.event_name == 'push'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # Compare with the previous push on main (not production's commit) so non-production changes to the
+          # Playwright browser action don't re-trigger caching on every subsequent push.
+          base: ${{ github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '' }}
+          filters: |
             playwright-version:
               - pnpm-lock.yaml
               - .github/actions/playwright-browsers/**
@@ -197,22 +212,24 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - uses: ./.github/actions/setup
-      - run: pnpm db:migrate:production
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - run: pnpm build
         env:
           APP_COMMIT_SHA: ${{ github.sha }}
+      - run: pnpm db:migrate:production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - run: pnpm exec wrangler deploy --tag "${GITHUB_SHA::7}" --message "Deploy ${GITHUB_SHA::7} from GitHub Actions"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - name: Check production reports the new commit
         run: |
-          for _ in 1 2 3 4 5 6; do
-            if curl -fsS "$PRODUCTION_URL/api/health" | jq -e --arg commit "$GITHUB_SHA" '.status == "ok" and .commit == $commit'; then
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsS --max-time 10 "$PRODUCTION_URL/api/health" | jq -e --arg commit "$GITHUB_SHA" '.status == "ok" and .commit == $commit'; then
               exit 0
             fi
-            sleep 10
+            if [ "$attempt" -lt 6 ]; then
+              sleep 10
+            fi
           done
           echo "::error::$PRODUCTION_URL/api/health did not report commit $GITHUB_SHA"
           exit 1
