@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { grantInviteOnlyAccess } from "./support/app-access";
 import {
   appCallback,
+  type AppSignInLink,
   appSignInLink,
   FAKE_APP,
   INVITE_ONLY_APP,
@@ -11,10 +12,10 @@ import {
   signInFromApp,
   signInOnPage,
 } from "./support/app-sign-in";
-import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
-import { leaveBrowserAtCheckEmail } from "./support/email-verification";
-import { attributesOf, textsOf } from "./support/html";
-import { isSignedIn, pressContinueWith, requireRedirect, signIn } from "./support/sign-in";
+import { hiddenFieldValue, pageText, TEST_ORIGIN, TestBrowser } from "./support/browser";
+import { leaveBrowserAtCheckEmail, submitEmailedCode, useUpWorkOSTries } from "./support/email-verification";
+import { attributesOf, textOf, textsOf } from "./support/html";
+import { isSignedIn, pressContinueWith, requireRedirect, signIn, signOut } from "./support/sign-in";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 describe("an app's sign-in link", () => {
@@ -53,6 +54,9 @@ describe("an app's sign-in link", () => {
     ["sends a request_uri", { request_uri: "https://example.com/req.jwt" }, "request_uri_not_supported"],
     ["has no PKCE challenge", { code_challenge: null }, "invalid_request"],
     ["uses plain PKCE", { code_challenge_method: "plain" }, "invalid_request"],
+    ["sends a PKCE challenge that isn't a SHA-256 hash", { code_challenge: "too-short" }, "invalid_request"],
+    ["sends an empty nonce", { nonce: "" }, "invalid_request"],
+    ["sends a nonce over 512 characters", { nonce: "n".repeat(513) }, "invalid_request"],
     ["asks for scopes we don't offer", { scope: "openid admin" }, "invalid_scope"],
     ["asks for scopes without openid", { scope: "email" }, "invalid_scope"],
   ])("goes back to the app with an OAuth error and its state when it %s", async (_, parameters, error) => {
@@ -66,20 +70,22 @@ describe("an app's sign-in link", () => {
     expect(returned.has("code")).toBe(false);
   });
 
-  it("accepts response_mode=query", async () => {
-    const link = await appSignInLink({ response_mode: "query" });
+  it.each([
+    ["response_mode=query", { response_mode: "query" }],
+    ["no scope, which OAuth leaves optional", { scope: null }],
+  ])("accepts %s", async (_, parameters) => {
+    const link = await appSignInLink(parameters);
 
     const response = await new TestBrowser().get(link.url);
-    const location = requireRedirect(response);
 
-    expect(location).toMatch(/^\/sign-in\?/);
-    expect(new URL(location, "https://auth.test").searchParams.get("response_mode")).toBe("query");
+    expectSignInPageFor(link, requireRedirect(response));
   });
 
-  it("goes back to the app with an OAuth error, and no state, when it has no state", async () => {
-    const { callback, parameters } = appCallback(
-      await new TestBrowser().get((await appSignInLink({ state: null })).url),
-    );
+  it.each([
+    ["has no state", null],
+    ["has a state over 512 characters, which it doesn't repeat back", "s".repeat(513)],
+  ])("goes back to the app with an OAuth error, and no state, when it %s", async (_, state) => {
+    const { callback, parameters } = appCallback(await new TestBrowser().get((await appSignInLink({ state })).url));
 
     expect(callback).toBe(FAKE_APP.callback);
     expect(parameters.get("error")).toBe("invalid_request");
@@ -187,6 +193,42 @@ describe("signing in to an app", () => {
 
     expect(response.status).toBe(403);
   });
+
+  it("refuses a button the Continue page doesn't have", async () => {
+    const browser = new TestBrowser();
+    await signIn(browser, await seedWorkOSUser({ email: "ada@example.com" }));
+    const link = await appSignInLink();
+    const csrf = await hiddenFieldValue(await browser.get(link.url), "csrf");
+
+    expect((await browser.post(link.url, { csrf, intent: "delete-account" })).status).toBe(400);
+  });
+
+  it("sends someone whose session has ended since the Continue page loaded to sign in, keeping the app sign-in", async () => {
+    const browser = new TestBrowser();
+    await signIn(browser, await seedWorkOSUser({ email: "ada@example.com" }));
+    const link = await appSignInLink();
+    const csrf = await hiddenFieldValue(await browser.get(link.url), "csrf");
+    const theSameSessionElsewhere = browser.clone();
+    await signOut(theSameSessionElsewhere);
+
+    const continued = await browser.post(link.url, { csrf, intent: "continue" });
+
+    expectSignInPageFor(link, requireRedirect(continued));
+  });
+
+  it('keeps the app sign-in when the emailed code can no longer be used, so "Try again" carries on with it', async () => {
+    const browser = new TestBrowser();
+    const link = await appSignInLink();
+    const { code } = await leaveBrowserAtCheckEmail(browser, "microsoft", link.url);
+    await useUpWorkOSTries(browser, code);
+
+    const tooLate = await submitEmailedCode(browser, code);
+
+    expect(tooLate.status).toBe(400);
+    const html = await tooLate.text();
+    expect(await textOf(html, "main")).toContain("That code has expired");
+    expectSignInPageFor(link, (await linkTarget(html, "Try again")) ?? "");
+  });
 });
 
 describe("an invite-only app", () => {
@@ -237,4 +279,13 @@ async function browserSignedInToFakeApp(user: User): Promise<TestBrowser> {
 async function linkTarget(html: string, text: string): Promise<string | null | undefined> {
   const [texts, targets] = await Promise.all([textsOf(html, "main a"), attributesOf(html, "main a", "href")]);
   return targets[texts.indexOf(text)];
+}
+
+/** That `url` is the sign-in page for the app sign-in `link` started, with every one of its parameters. */
+function expectSignInPageFor(link: AppSignInLink, url: string) {
+  const signInPage = new URL(url, TEST_ORIGIN);
+  expect(signInPage.pathname).toBe("/sign-in");
+  expect(Object.fromEntries(signInPage.searchParams)).toEqual(
+    Object.fromEntries(new URL(link.url, TEST_ORIGIN).searchParams),
+  );
 }

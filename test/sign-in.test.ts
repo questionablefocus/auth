@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { appSignInLink } from "./support/app-sign-in";
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
 import { parseSetCookie, type SetCookie } from "./support/cookie-jar";
 import { isSignedIn, pressContinueWith, requireRedirect, signIn, signInAtWorkOS, signOut } from "./support/sign-in";
@@ -178,6 +179,33 @@ describe("signing in with Google or Microsoft", () => {
     expect([justBefore, justAfter]).toEqual([true, false]);
   });
 
+  it("refuses a provider it doesn't sign in with", async () => {
+    const browser = new TestBrowser();
+    const csrf = await csrfTokenOf(browser);
+
+    expect((await browser.post("/sign-in", { csrf, provider: "github" })).status).toBe(400);
+  });
+
+  it("refuses a callback with this browser's state but no code as an expired sign-in, using that sign-in up", async () => {
+    const browser = new TestBrowser();
+    const state = new URL(requireRedirect(await pressContinueWith(browser, "google"))).searchParams.get("state");
+
+    const callback = await browser.get(`/callback/workos?state=${state}`);
+
+    expect(cookiesSetBy(callback).map((cookie) => cookie.attributes.get("max-age"))).toContain("0");
+    await expectRefusedAsExpired(callback, browser);
+  });
+
+  it("sends an app's sign-in page with a link that no longer checks out to /authorize, which explains it", async () => {
+    const browser = new TestBrowser();
+    const link = await appSignInLink({ redirect_uri: "https://attacker.example/auth/callback" });
+
+    const toAuthorize = requireRedirect(await browser.get(link.url.replace("/authorize", "/sign-in")));
+
+    expect(toAuthorize).toMatch(/^\/authorize\?/);
+    expect(await pageText(await browser.get(toAuthorize))).toContain("This sign-in link isn't right");
+  });
+
   it("sends a signed-in person from the sign-in page to their account", async () => {
     const browser = new TestBrowser();
     await signIn(browser, await seedWorkOSUser({ email: "ada@example.com" }));
@@ -231,7 +259,7 @@ describe("forms", () => {
 });
 
 describe("every response", () => {
-  it("forbids framing, keeps referrers on this site, insists on HTTPS and is never cached", async () => {
+  it("forbids framing, plugins, base URLs and MIME sniffing, keeps referrers on this site, insists on HTTPS and is never cached", async () => {
     const signedIn = new TestBrowser();
     await signIn(signedIn, await seedWorkOSUser({ email: "ada@example.com" }));
     const responses = [
@@ -240,10 +268,16 @@ describe("every response", () => {
       await new TestBrowser().get("/sign-in"),
       await new TestBrowser().get("/callback/workos?state=nothing"),
       await new TestBrowser().get("/no-such-page"),
+      await new TestBrowser().get("/authorize"),
+      await new TestBrowser().get("/userinfo"),
     ];
 
     for (const response of responses) {
-      expect(response.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+      const contentSecurityPolicy = response.headers.get("Content-Security-Policy");
+      for (const directive of ["frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'"]) {
+        expect(contentSecurityPolicy).toContain(directive);
+      }
+      expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
       expect(response.headers.get("Referrer-Policy")).toBe("same-origin");
       expect(response.headers.get("Strict-Transport-Security")).toBe("max-age=63072000; includeSubDomains");
       expect(response.headers.get("Cache-Control")).toBe("no-store");

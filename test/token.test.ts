@@ -21,6 +21,7 @@ import {
   publishedKeys,
   tokenRequestFields,
   type TokenResponse,
+  tokensForFakeApp,
   tokensForInviteOnlyApp,
   verifiedIdToken,
 } from "./support/token";
@@ -88,6 +89,18 @@ describe("exchanging a code at /token", () => {
     );
 
     expect(response.status).toBe(200);
+  });
+
+  it("leaves out a name the person hasn't given, and says when their email isn't verified, in the ID token and /userinfo", async () => {
+    const nameless = await seedWorkOSUser({ email: "nameless@example.com", emailVerified: false });
+    const { tokens } = await tokensForFakeApp(nameless);
+
+    const { claims } = await verifiedIdToken(tokens.id_token);
+    const profile = await (await userInfo(tokens.access_token)).json();
+
+    expect(claims).toMatchObject({ email: nameless.email, email_verified: false });
+    expect(claims).not.toHaveProperty("name");
+    expect(profile).toEqual({ sub: claims.sub, email: nameless.email, email_verified: false });
   });
 
   it("leaves nonce out of the ID token when the app didn't send one", async () => {
@@ -160,6 +173,29 @@ describe("client authentication at /token", () => {
     await expectRefused(refused, 401, "invalid_client");
     expect(refused.headers.get("WWW-Authenticate")).toContain("Basic");
     expect((await postToToken(tokenRequestFields(code, link))).status).toBe(200);
+  });
+
+  it("decodes HTTP Basic credentials as form-encoded, so a secret may hold any character (RFC 6749 2.3.1)", async () => {
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+    const secret = "a secret: with/every+sort%of~character é";
+
+    const credentials = `${formEncoded(FAKE_APP.id)}:${formEncoded(secret)}`;
+
+    const response = await withWorkerSettings({ FAKE_APP_CLIENT_SECRET: secret }, () =>
+      fetchFromAppServer(`${TEST_ORIGIN}/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `Basic ${btoa(credentials)}` },
+        body: new URLSearchParams(tokenRequestFields(code, link)),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+  });
+
+  it("accepts HTTP Basic with the same client named in the form", async () => {
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+
+    expect((await postToToken(tokenRequestFields(code, link, { client_id: FAKE_APP.id }))).status).toBe(200);
   });
 
   it("refuses a client that authenticates two ways at once", async () => {
@@ -257,6 +293,21 @@ describe("requests /token refuses", () => {
     await expectRefused(await postToToken(tokenRequestFields(code, link, fields)), 400, error);
   });
 
+  it.each([
+    ["shorter than 43 characters", "a".repeat(42)],
+    ["longer than 128 characters", "a".repeat(129)],
+    ["with characters PKCE doesn't allow", `${"a".repeat(42)}+`],
+  ])("refuses a PKCE verifier %s without using up the code (RFC 7636)", async (_, codeVerifier) => {
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+
+    await expectRefused(
+      await postToToken(tokenRequestFields(code, link, { code_verifier: codeVerifier })),
+      400,
+      "invalid_request",
+    );
+    expect((await postToToken(tokenRequestFields(code, link))).status).toBe(200);
+  });
+
   it("refuses a parameter sent twice", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
     const body = `${new URLSearchParams(tokenRequestFields(code, link))}&redirect_uri=${encodeURIComponent("http://localhost:1/auth/callback")}`;
@@ -310,16 +361,13 @@ describe("/userinfo", () => {
 
     const missing = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`);
     const refused = [await userInfo("not-a-token"), await userInfo(id_token)];
-    const lowerCase = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
-      headers: { Authorization: "bearer not-a-token" },
-    });
     const malformedScheme = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
       headers: { Authorization: "Basic dXNlcjpwYXNz" },
     });
     const emptyBearer = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
       headers: { Authorization: "Bearer " },
     });
-    refused.push(lowerCase, malformedScheme, emptyBearer);
+    refused.push(malformedScheme, emptyBearer);
 
     expect(missing.status).toBe(401);
     expect(missing.headers.get("WWW-Authenticate")).toBe('Bearer realm="auth"');
@@ -330,12 +378,15 @@ describe("/userinfo", () => {
     }
   });
 
-  it("accepts several spaces after Bearer", async () => {
+  it.each([
+    ["several spaces after Bearer", (token: string) => `Bearer   ${token}`],
+    ["the scheme in any case (RFC 9110 11.1)", (token: string) => `bearer ${token}`],
+  ])("accepts %s", async (_, authorization) => {
     const browser = new TestBrowser();
     const { access_token } = await tokensForInviteOnlyApp(browser, await signedInUser(browser));
 
     const response = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
-      headers: { Authorization: `Bearer   ${access_token}` },
+      headers: { Authorization: authorization(access_token) },
     });
 
     expect(response.status).toBe(200);
@@ -459,41 +510,48 @@ describe("signing keys", () => {
     expect([afterRetirement.oldAccessToken.status, afterRetirement.newAccessToken.status]).toEqual([401, 200]);
   });
 
-  it("fail closed when none is set: no keys published, no-store cache header, and no tokens issued", async () => {
+  it("fail closed when none is set: no keys published, no-store cache header, no tokens issued or accepted", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+    const accessToken = await accessTokenFor(await seedWorkOSUser({ email: "grace@example.com" }));
 
-    const { jwksResponse, refused } = await withWorkerSettings({ ID_TOKEN_SIGNING_KEYS: "" }, async () => ({
-      jwksResponse: await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`),
-      refused: await postToToken(tokenRequestFields(code, link)),
-    }));
+    const { jwksResponse, refused, refusedAccessToken } = await withWorkerSettings(
+      { ID_TOKEN_SIGNING_KEYS: "" },
+      async () => ({
+        jwksResponse: await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`),
+        refused: await postToToken(tokenRequestFields(code, link)),
+        refusedAccessToken: await userInfo(accessToken),
+      }),
+    );
     const jwks = await jwksResponse.json();
 
     expect(jwksResponse.headers.get("Cache-Control")).toBe("no-store");
     expect(jwks).toEqual({ keys: [] });
     await expectRefused(refused, 503, "server_error");
+    expect(refusedAccessToken.status).toBe(401);
     expect((await postToToken(tokenRequestFields(code, link))).status).toBe(200);
+    expect((await userInfo(accessToken)).status).toBe(200);
   });
 
-  it("refuse the repo's example keys outside development, even with a renamed kid", async () => {
-    const renamed = testSigningKeys();
-    for (const [index, key] of renamed.keys.entries()) key.kid = `prod-2026-${index}`;
+  it.each(["production", "preview"])(
+    "refuse the repo's example keys in %s, even with a renamed kid",
+    async (environment) => {
+      const renamed = testSigningKeys();
+      for (const [index, key] of renamed.keys.entries()) key.kid = `prod-2026-${index}`;
 
-    const jwks = await jwksWith({ APP_ENVIRONMENT: "production", ID_TOKEN_SIGNING_KEYS: JSON.stringify(renamed) });
+      const jwks = await jwksWith({ APP_ENVIRONMENT: environment, ID_TOKEN_SIGNING_KEYS: JSON.stringify(renamed) });
 
-    expect(jwks).toEqual({ keys: [] });
-  });
+      expect(jwks).toEqual({ keys: [] });
+    },
+  );
 
-  it("fail closed when the secret can't be used or declares a non-ES256 alg or non-sig use", async () => {
-    const badAlg = testSigningKeys();
-    if (badAlg.keys[0]) badAlg.keys[0].alg = "RS256";
-    const badUse = testSigningKeys();
-    if (badUse.keys[0]) badUse.keys[0].use = "enc";
-
-    const badAlgJwks = await jwksWith({ ID_TOKEN_SIGNING_KEYS: JSON.stringify(badAlg) });
-    const badUseJwks = await jwksWith({ ID_TOKEN_SIGNING_KEYS: JSON.stringify(badUse) });
-    const halfKeyJwks = await jwksWith({ ID_TOKEN_SIGNING_KEYS: '{"keys":[{"kty":"EC","kid":"half-a-key"}]}' });
-
-    expect([badAlgJwks, badUseJwks, halfKeyJwks]).toEqual([{ keys: [] }, { keys: [] }, { keys: [] }]);
+  it.each([
+    ["declares a non-ES256 alg", () => withFirstKey({ alg: "RS256" })],
+    ["declares a non-sig use", () => withFirstKey({ use: "enc" })],
+    ["gives two keys the same kid", () => withEveryKey({ kid: "test-the-same" })],
+    ["holds half a key", () => '{"keys":[{"kty":"EC","kid":"half-a-key"}]}'],
+    ["isn't JSON", () => "not JSON"],
+  ])("fail closed when the secret %s", async (_, signingKeys) => {
+    expect(await jwksWith({ ID_TOKEN_SIGNING_KEYS: signingKeys() })).toEqual({ keys: [] });
   });
 });
 
@@ -525,6 +583,27 @@ describe("OpenID discovery", () => {
 /** The test signing keys vitest.config.ts gives the Worker, as a copy to change. */
 function testSigningKeys(): { keys: Record<string, unknown>[] } {
   return JSON.parse(workerSetting("ID_TOKEN_SIGNING_KEYS")) as { keys: Record<string, unknown>[] };
+}
+
+/** `value` as application/x-www-form-urlencoded writes it: a space as `+`, as oauth4webapi sends client secrets. */
+function formEncoded(value: string): string {
+  return new URLSearchParams({ value }).toString().slice("value=".length);
+}
+
+/** The test signing keys, with the first key changed. */
+function withFirstKey(changes: Record<string, unknown>): string {
+  const signingKeys = testSigningKeys();
+  const [firstKey] = signingKeys.keys;
+  if (!firstKey) throw new Error("vitest.config.ts should give the Worker signing keys");
+  Object.assign(firstKey, changes);
+  return JSON.stringify(signingKeys);
+}
+
+/** The test signing keys, with every key changed. */
+function withEveryKey(changes: Record<string, unknown>): string {
+  const signingKeys = testSigningKeys();
+  for (const key of signingKeys.keys) Object.assign(key, changes);
+  return JSON.stringify(signingKeys);
 }
 
 /** The keys the Worker publishes with its settings changed. */

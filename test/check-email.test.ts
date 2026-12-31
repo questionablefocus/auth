@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
-import { leaveBrowserAtCheckEmail } from "./support/email-verification";
+import {
+  leaveBrowserAtCheckEmail,
+  submitEmailedCode,
+  useUpWorkOSTries,
+  wrongCodeFor,
+} from "./support/email-verification";
 import { withWorkerSettings } from "./support/env";
 import { isSignedIn, requireRedirect } from "./support/sign-in";
 
@@ -15,7 +20,7 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
     const { user, code } = await leaveBrowserAtCheckEmail(browser, "microsoft");
 
     const checkEmailPage = await pageText(await browser.get("/check-email"));
-    const submitted = await submitCode(browser, code);
+    const submitted = await submitEmailedCode(browser, code);
 
     expect(checkEmailPage).toContain("Confirm this is your email");
     expect(checkEmailPage).toContain("Microsoft");
@@ -31,12 +36,19 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
     const browser = new TestBrowser();
     const { code } = await leaveBrowserAtCheckEmail(browser);
 
-    const wrong = await submitCode(browser, wrongCodeFor(code));
-    const right = await submitCode(browser, code);
+    const wrong = await submitEmailedCode(browser, wrongCodeFor(code));
+    const right = await submitEmailedCode(browser, code);
 
     expect(wrong.status).toBe(400);
     expect(await pageText(wrong)).toContain("That code isn't right");
     expect(requireRedirect(right)).toBe("/");
+  });
+
+  it("takes a pasted code with spaces or a line break around it", async () => {
+    const browser = new TestBrowser();
+    const { code } = await leaveBrowserAtCheckEmail(browser);
+
+    expect(requireRedirect(await submitEmailedCode(browser, ` ${code}\n`))).toBe("/");
   });
 
   it("refuses typos without using up any of WorkOS's tries", async () => {
@@ -44,12 +56,12 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
     const { code } = await leaveBrowserAtCheckEmail(browser);
 
     const typos = [
-      await submitCode(browser, ""),
-      await submitCode(browser, "12345"),
-      await submitCode(browser, "12a456"),
-      await submitCode(browser, "1234567"),
+      await submitEmailedCode(browser, ""),
+      await submitEmailedCode(browser, "12345"),
+      await submitEmailedCode(browser, "12a456"),
+      await submitEmailedCode(browser, "1234567"),
     ];
-    const right = await submitCode(browser, code);
+    const right = await submitEmailedCode(browser, code);
 
     expect(typos.map((typo) => typo.status)).toEqual([400, 400, 400, 400]);
     for (const text of await Promise.all(typos.map(pageText))) expect(text).toContain("That code isn't right");
@@ -59,11 +71,9 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
   it("sends the person back to sign in again once WorkOS won't take the code any more", async () => {
     const browser = new TestBrowser();
     const { code } = await leaveBrowserAtCheckEmail(browser);
-    await submitCode(browser, wrongCodeFor(code));
-    await submitCode(browser, wrongCodeFor(code));
-    await submitCode(browser, wrongCodeFor(code));
+    await useUpWorkOSTries(browser, code);
 
-    const tooLate = await submitCode(browser, code);
+    const tooLate = await submitEmailedCode(browser, code);
 
     expect(tooLate.status).toBe(400);
     expect(await pageText(tooLate)).toContain("That code has expired");
@@ -79,7 +89,7 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
     const unreachable = await withWorkerSettings({ WORKOS_API_URL: "http://127.0.0.1:1" }, () =>
       browser.post("/check-email", { csrf, code }),
     );
-    const retried = await submitCode(browser, code);
+    const retried = await submitEmailedCode(browser, code);
 
     expect(unreachable.status).toBe(503);
     expect(await pageText(unreachable)).toContain("We couldn't check the code just now");
@@ -119,12 +129,3 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
     expect(await isSignedIn(browser)).toBe(false);
   });
 });
-
-async function submitCode(browser: TestBrowser, code: string): Promise<Response> {
-  const csrf = await hiddenFieldValue(await browser.get("/check-email"), "csrf");
-  return browser.post("/check-email", { csrf, code });
-}
-
-function wrongCodeFor(code: string): string {
-  return code === "000000" ? "111111" : "000000";
-}
