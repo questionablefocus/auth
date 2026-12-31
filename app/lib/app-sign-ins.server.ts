@@ -15,11 +15,20 @@ const EXPIRED_CODE_RETENTION_SECONDS = 24 * 60 * 60;
 
 /** Q1: an open app lets every account in; an invite-only one only the accounts listed in `app_access`. */
 export async function mayUseApp(app: RegisteredApp, accountId: string): Promise<boolean> {
-  if (app.access === "open") return true;
-  const listed = await env.CORE_DB.prepare("SELECT 1 FROM app_access WHERE app_id = ? AND account_id = ?")
-    .bind(app.id, accountId)
-    .first();
-  return listed !== null;
+  return (await appsAccountMayUse([app], accountId)).length > 0;
+}
+
+/** The `apps` the account may use (Q1), in the same order. */
+export async function appsAccountMayUse(apps: RegisteredApp[], accountId: string): Promise<RegisteredApp[]> {
+  const inviteOnly = apps.filter((app) => app.access === "invite_only");
+  if (inviteOnly.length === 0) return apps;
+  const { results } = await env.CORE_DB.prepare(
+    `SELECT app_id AS appId FROM app_access WHERE account_id = ? AND app_id IN (${inviteOnly.map(() => "?").join(", ")})`,
+  )
+    .bind(accountId, ...inviteOnly.map(({ id }) => id))
+    .all<{ appId: string }>();
+  const listedIn = new Set(results.map(({ appId }) => appId));
+  return apps.filter((app) => app.access === "open" || listedIn.has(app.id));
 }
 
 /**
@@ -49,6 +58,21 @@ export function confirmNextAppSignInAfterSigningOutOf(appSessionId: string, appI
 }
 
 /**
+ * Records that the account is using the app, for "Last used" on the dashboard: the app's server has just refreshed its
+ * app session, which it does at most every 15 minutes while someone is using it. Best-effort: the refresh has already
+ * replaced the app's refresh token, and failing it now over a dashboard label could sign the person out of the app.
+ */
+export async function recordAppUse(app: RegisteredApp, accountId: string): Promise<void> {
+  try {
+    await env.CORE_DB.prepare("UPDATE app_usage SET last_used_at = ? WHERE account_id = ? AND app_id = ?")
+      .bind(new Date().toISOString(), accountId, app.id)
+      .run();
+  } catch (error) {
+    console.warn(`Couldn't record that ${app.id} was used`, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
  * Signs the session's account in to the app: records that it uses the app, issues a one-time code (stored hashed, for
  * 60 seconds) and clears any "Not you?" mark on the session, in one write that also clears out long-expired codes.
  * Returns the app's callback with the code and the app's `state`.
@@ -61,9 +85,11 @@ export async function continueToApp(session: SignedInSession, request: Authorize
   await env.CORE_DB.batch([
     env.CORE_DB.prepare("DELETE FROM authorization_codes WHERE expires_at <= ?").bind(longExpired.toISOString()),
     env.CORE_DB.prepare(
-      `INSERT INTO app_usage (account_id, app_id, first_signed_in_at, last_signed_in_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT (account_id, app_id) DO UPDATE SET last_signed_in_at = excluded.last_signed_in_at`,
-    ).bind(session.accountId, request.app.id, now.toISOString(), now.toISOString()),
+      `INSERT INTO app_usage (account_id, app_id, first_signed_in_at, last_signed_in_at, last_used_at)
+       VALUES (?1, ?2, ?3, ?3, ?3)
+       ON CONFLICT (account_id, app_id) DO UPDATE
+       SET last_signed_in_at = excluded.last_signed_in_at, last_used_at = excluded.last_used_at`,
+    ).bind(session.accountId, request.app.id, now.toISOString()),
     env.CORE_DB.prepare("UPDATE sessions SET confirm_next_app_sign_in = 0 WHERE id = ?").bind(session.sessionId),
     env.CORE_DB.prepare(
       `INSERT INTO authorization_codes (id, code_hash, app_id, account_id, session_id, redirect_uri, code_challenge,
