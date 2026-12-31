@@ -1,10 +1,17 @@
 import type { User } from "@workos-inc/node";
 
 import { hiddenFieldValue, type TestBrowser } from "./browser";
+import { workerSetting } from "./env";
 import { pressContinueWith, requireRedirect, type SignInProvider, signInAtWorkOS } from "./sign-in";
 
 /** The fake app the tests sign in to, registered in development only (app/apps.ts), running on localhost. */
 export const FAKE_APP = { id: "fake-app", callback: "http://localhost:8788/auth/callback" } as const;
+
+/** The fake app's client secret, as vitest.config.ts gives it to the Worker. */
+export const FAKE_APP_SECRET = workerSetting("FAKE_APP_CLIENT_SECRET");
+
+/** The invite-only fake app (app/apps.ts), which shares the fake app's client secret. */
+export const INVITE_ONLY_APP = { id: "fake-invite-only-app", secret: FAKE_APP_SECRET } as const;
 
 /** A link to /authorize, as an app makes one, and the secrets the app keeps to itself until the callback. */
 export interface AppSignInLink {
@@ -64,12 +71,17 @@ export async function signInOnPage(
  */
 export async function continueToApp(browser: TestBrowser, authorizeUrl: string): Promise<Response> {
   const authorizePage = await browser.get(authorizeUrl);
-  return authorizePage.status === 302 ? authorizePage : press(browser, authorizeUrl, "continue");
+  return authorizePage.status === 302 ? authorizePage : press(browser, authorizeUrl, "continue", authorizePage);
 }
 
-/** Presses "Continue" or "Not you?" on the "Continue to <app> as …" page at `authorizeUrl`. */
-export async function press(browser: TestBrowser, authorizeUrl: string, intent: "continue" | "not-you") {
-  const csrf = await hiddenFieldValue(await browser.get(authorizeUrl), "csrf");
+/** Presses "Continue" or "Not you?" on the "Continue to <app> as …" page at `authorizeUrl`, opening it unless given. */
+export async function press(
+  browser: TestBrowser,
+  authorizeUrl: string,
+  intent: "continue" | "not-you",
+  authorizePage?: Response,
+) {
+  const csrf = await hiddenFieldValue(authorizePage ?? (await browser.get(authorizeUrl)), "csrf");
   return browser.post(authorizeUrl, { csrf, intent });
 }
 

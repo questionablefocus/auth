@@ -1,16 +1,15 @@
-import { exports } from "cloudflare:workers";
 import * as oauth from "oauth4webapi";
 import { describe, expect, it } from "vitest";
 
-import { FAKE_APP, press } from "./support/app-sign-in";
+import { fetchFromAppServer } from "./support/app-server";
+import { FAKE_APP, FAKE_APP_SECRET, press } from "./support/app-sign-in";
 import { TEST_ORIGIN, TestBrowser } from "./support/browser";
 import { requireRedirect, signIn } from "./support/sign-in";
-import { FAKE_APP_SECRET } from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 /** oauth4webapi's requests go to the Worker, as they would over the network. */
 const throughTheWorker = {
-  [oauth.customFetch]: (async (input, init) => exports.default.fetch(input, init)) as typeof fetch,
+  [oauth.customFetch]: fetchFromAppServer as typeof fetch,
 };
 
 describe("a standard OIDC client library (oauth4webapi, which openid-client and Auth.js build on)", () => {

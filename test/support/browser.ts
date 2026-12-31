@@ -12,10 +12,17 @@ export const TEST_ORIGIN = "https://auth.test";
  * (from the documentation range), so rate limits count each person separately, as they do in production.
  */
 export class TestBrowser {
-  readonly #cookies = new CookieJar();
+  #cookies = new CookieJar();
 
   /** The browser's IP address, as Cloudflare reports it to the Worker. */
   constructor(readonly ipAddress = randomDocumentationAddress()) {}
+
+  /** Another browser, with its own IP address, holding a copy of this one's cookies, as someone replaying them would. */
+  clone(): TestBrowser {
+    const copy = new TestBrowser();
+    copy.#cookies = this.#cookies.copy();
+    return copy;
+  }
 
   async get(pathOrUrl: string): Promise<Response> {
     return this.#send(pathOrUrl, { method: "GET" });
@@ -28,25 +35,15 @@ export class TestBrowser {
     return this.#send(path, { method: "POST", body: new URLSearchParams(fields), headers: postHeaders });
   }
 
-  cookie(name: string): string | undefined {
-    return this.#cookies.get(name);
-  }
-
-  /** Puts a cookie in the browser, as if the service had set it earlier. */
-  setCookie(name: string, value: string): void {
-    this.#cookies.set(name, value);
-  }
-
   async #send(pathOrUrl: string, init: RequestInit): Promise<Response> {
+    const url = new URL(pathOrUrl, TEST_ORIGIN);
+    // Its cookies are the service's, so they must never go anywhere else.
+    if (url.origin !== TEST_ORIGIN) throw new Error(`A TestBrowser only talks to ${TEST_ORIGIN}, not ${url.origin}`);
     const headers = new Headers(init.headers);
     headers.set("CF-Connecting-IP", this.ipAddress);
     const cookies = this.#cookies.header();
     if (cookies) headers.set("Cookie", cookies);
-    const response = await exports.default.fetch(new URL(pathOrUrl, TEST_ORIGIN), {
-      ...init,
-      headers,
-      redirect: "manual",
-    });
+    const response = await exports.default.fetch(url, { ...init, headers, redirect: "manual" });
     this.acceptCookies(response.headers.getSetCookie());
     return response;
   }
@@ -57,8 +54,11 @@ export class TestBrowser {
   }
 }
 
-/** A random IPv6 address in 2001:db8::/32, the range reserved for documentation. */
-function randomDocumentationAddress(): string {
+/**
+ * A random IPv6 address in 2001:db8::/32, the range reserved for documentation, so it's a sender of its own to the
+ * rate limits (which count an IPv6 /64 as one). Random rather than counted, since each test file counts afresh.
+ */
+export function randomDocumentationAddress(): string {
   const groups = Array.from(crypto.getRandomValues(new Uint16Array(6)), (group) => group.toString(16));
   return `2001:db8:${groups.join(":")}`;
 }

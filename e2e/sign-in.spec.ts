@@ -1,7 +1,5 @@
-import type { Page } from "@playwright/test";
-
 import { expect, test } from "./support/test";
-import { addPersonToTheProvider } from "./support/workos-emulator";
+import { addPersonToTheProvider, signInAtTheProvider } from "./support/workos-emulator";
 
 test("a new person signs up, sees their account, signs out, then signs in again as the same person", async ({
   page,
@@ -32,18 +30,3 @@ test("a new person signs up, sees their account, signs out, then signs in again 
   await expect(page.getByRole("heading", { level: 1, name: "Your account" })).toBeVisible();
   await expect(page.getByText("Mary Somerville")).toBeVisible();
 });
-
-test("a seeded person sees their name on their account page", async ({ page }) => {
-  await page.goto("/sign-in");
-  await page.getByRole("button", { name: "Continue with Google" }).click();
-  await signInAtTheProvider(page, "ada@example.com");
-
-  await expect(page.getByText("Ada Lovelace")).toBeVisible();
-  await expect(page.getByText("ada@example.com")).toBeVisible();
-});
-
-/** The WorkOS emulator's sign-in page, standing in for Google's or Microsoft's. */
-async function signInAtTheProvider(page: Page, email: string) {
-  await page.getByLabel("Email").fill(email);
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-}

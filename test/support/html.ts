@@ -1,8 +1,11 @@
 /** Reading server-rendered pages in tests, as a reader sees them. */
 
+/** HTML's character references, as React writes them: numeric ones, and the five named ones. `&amp;` goes last. */
 function decoded(html: string): string {
   return html
-    .replaceAll("&#x27;", "'")
+    .replaceAll(/&#x([\da-f]+);/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replaceAll(/&#(\d+);/g, (_, decimal: string) => String.fromCodePoint(Number(decimal)))
+    .replaceAll("&apos;", "'")
     .replaceAll("&quot;", '"')
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")

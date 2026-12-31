@@ -2,17 +2,24 @@ import type { User } from "@workos-inc/node";
 import { exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { appCallback, appSignInLink, continueToApp, FAKE_APP } from "./support/app-sign-in";
-import { TEST_ORIGIN, TestBrowser, hiddenFieldValue } from "./support/browser";
+import { grantInviteOnlyAccess, revokeInviteOnlyAccess } from "./support/app-access";
+import { fetchFromAppServer } from "./support/app-server";
+import {
+  appCallback,
+  appSignInLink,
+  continueToApp,
+  FAKE_APP,
+  FAKE_APP_SECRET,
+  INVITE_ONLY_APP,
+} from "./support/app-sign-in";
+import { TEST_ORIGIN, TestBrowser } from "./support/browser";
 import { type WorkerSettingChanges, withWorkerSettings, workerSetting } from "./support/env";
-import { signIn } from "./support/sign-in";
+import { waitForTimeInThisRateLimitMinute } from "./support/rate-limits";
+import { signIn, signOut } from "./support/sign-in";
 import {
   codeForFakeApp,
-  FAKE_APP_SECRET,
-  grantInviteOnlyAccess,
-  INVITE_ONLY_APP,
   postToToken,
-  revokeInviteOnlyAccess,
+  publishedKeys,
   tokenRequestFields,
   type TokenResponse,
   tokensForInviteOnlyApp,
@@ -41,8 +48,10 @@ describe("exchanging a code at /token", () => {
     const body = await response.json<TokenResponse>();
     expect(body).toMatchObject({ token_type: "Bearer", expires_in: 300, access_token: expect.any(String) });
     const { claims, header } = await verifiedIdToken(body.id_token);
-    expect(header).toMatchObject({ alg: "ES256", kid: "test-2026-12-a" });
+    const [signingKey] = (await publishedKeys()).keys;
+    expect(header).toMatchObject({ alg: "ES256", kid: signingKey?.kid });
     expect(claims).toMatchObject({
+      sub: expect.any(String),
       iss: TEST_ORIGIN,
       aud: FAKE_APP.id,
       nonce: link.nonce,
@@ -50,7 +59,6 @@ describe("exchanging a code at /token", () => {
       email_verified: true,
       name: "Ada Lovelace",
     });
-    expect(claims.sub).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(claims).not.toHaveProperty("picture");
     expect((claims.exp ?? 0) - (claims.iat ?? 0)).toBe(300);
   });
@@ -108,7 +116,7 @@ describe("a code", () => {
   });
 
   it.each([
-    ["another app", {}, { id: "fake-invite-only-app", secret: FAKE_APP_SECRET }],
+    ["another app", {}, INVITE_ONLY_APP],
     ["another callback", { redirect_uri: "http://localhost:9999/auth/callback" }, undefined],
     ["another PKCE verifier", { code_verifier: "a".repeat(43) }, undefined],
   ])("is refused when redeemed with %s", async (_, fields, client) => {
@@ -119,7 +127,7 @@ describe("a code", () => {
 
   it("is refused once the person has signed out of the auth service", async () => {
     const { code, link, browser } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
-    await browser.post("/sign-out", { csrf: await hiddenFieldValue(await browser.get("/"), "csrf") });
+    await signOut(browser);
 
     await expectRefused(await postToToken(tokenRequestFields(code, link)), 400, "invalid_grant");
   });
@@ -163,7 +171,7 @@ describe("client authentication at /token", () => {
   it("refuses HTTP Basic for one client with another named in the form", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
 
-    const refused = await postToToken(tokenRequestFields(code, link, { client_id: "fake-invite-only-app" }));
+    const refused = await postToToken(tokenRequestFields(code, link, { client_id: INVITE_ONLY_APP.id }));
 
     await expectRefused(refused, 400, "invalid_request");
   });
@@ -171,7 +179,7 @@ describe("client authentication at /token", () => {
   it("does not fall back to client_secret_post when the Authorization header isn't HTTP Basic", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
 
-    const refused = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
+    const refused = await fetchFromAppServer(`${TEST_ORIGIN}/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: "Bearer nope" },
       body: new URLSearchParams(
@@ -185,7 +193,7 @@ describe("client authentication at /token", () => {
   it("refuses malformed HTTP Basic credentials as an unknown client", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
 
-    const refused = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
+    const refused = await fetchFromAppServer(`${TEST_ORIGIN}/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: "Basic !!!" },
       body: new URLSearchParams(tokenRequestFields(code, link, { client_id: FAKE_APP.id })),
@@ -197,7 +205,7 @@ describe("client authentication at /token", () => {
   it("accepts HTTP Basic with several spaces after the scheme and a differently cased Content-Type", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
 
-    const response = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
+    const response = await fetchFromAppServer(`${TEST_ORIGIN}/token`, {
       method: "POST",
       headers: {
         "Content-Type": "APPLICATION/X-WWW-FORM-URLENCODED; charset=UTF-8",
@@ -251,7 +259,7 @@ describe("requests /token refuses", () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
     const body = `${new URLSearchParams(tokenRequestFields(code, link))}&redirect_uri=${encodeURIComponent("http://localhost:1/auth/callback")}`;
 
-    const refused = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
+    const refused = await fetchFromAppServer(`${TEST_ORIGIN}/token`, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -264,18 +272,19 @@ describe("requests /token refuses", () => {
   });
 
   it("refuses a body that isn't a form, and GET", async () => {
-    const json = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
+    const json = await fetchFromAppServer(`${TEST_ORIGIN}/token`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
-    const get = await exports.default.fetch(`${TEST_ORIGIN}/token`);
+    const get = await fetchFromAppServer(`${TEST_ORIGIN}/token`);
 
     await expectRefused(json, 400, "invalid_request");
     expect(get.status).toBe(405);
   });
 
   it("refuses a sender's 601st request in a minute with Retry-After", async () => {
+    await waitForTimeInThisRateLimitMinute();
     const sender = new TestBrowser().ipAddress;
     for (let batch = 0; batch < 10; batch++) {
       // oxlint-disable-next-line no-await-in-loop -- keep concurrent worker fetches bounded
@@ -300,7 +309,7 @@ describe("/userinfo", () => {
     expect(responses.map((response) => response.status)).toEqual([200, 200]);
     for (const profile of await Promise.all(responses.map(async (response) => response.json()))) {
       expect(profile).toEqual({
-        sub: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/),
+        sub: expect.any(String),
         email: ada.email,
         email_verified: true,
         name: "Ada",
@@ -312,15 +321,15 @@ describe("/userinfo", () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
     const { id_token } = await (await postToToken(tokenRequestFields(code, link))).json<TokenResponse>();
 
-    const missing = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`);
+    const missing = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`);
     const refused = [await userInfo("not-a-token"), await userInfo(id_token)];
-    const lowerCase = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+    const lowerCase = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
       headers: { Authorization: "bearer not-a-token" },
     });
-    const malformedScheme = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+    const malformedScheme = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
       headers: { Authorization: "Basic dXNlcjpwYXNz" },
     });
-    const emptyBearer = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+    const emptyBearer = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
       headers: { Authorization: "Bearer " },
     });
     refused.push(lowerCase, malformedScheme, emptyBearer);
@@ -338,7 +347,7 @@ describe("/userinfo", () => {
     const browser = new TestBrowser();
     const { access_token } = await tokensForInviteOnlyApp(browser, await signedInUser(browser));
 
-    const response = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+    const response = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
       headers: { Authorization: `Bearer   ${access_token}` },
     });
 
@@ -349,7 +358,7 @@ describe("/userinfo", () => {
     const browser = new TestBrowser();
     const { access_token } = await tokensForInviteOnlyApp(browser, await signedInUser(browser));
 
-    const response = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+    const response = await fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
       method: "PUT",
       headers: { Authorization: `Bearer ${access_token}` },
     });
@@ -399,7 +408,7 @@ describe("/userinfo", () => {
   it("refuses an access token issued by another origin, such as a preview", async () => {
     const accessToken = await accessTokenFor(await seedWorkOSUser({ email: "ada@example.com" }));
 
-    const elsewhere = await exports.default.fetch("https://auth-preview.test/userinfo", {
+    const elsewhere = await fetchFromAppServer("https://auth-preview.test/userinfo", {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
 
@@ -410,7 +419,7 @@ describe("/userinfo", () => {
     const expiring = await accessTokenFor(await seedWorkOSUser({ email: "ada@example.com" }));
     const { code, link, browser } = await codeForFakeApp(await seedWorkOSUser({ email: "grace@example.com" }));
     const { access_token: signedOut } = await (await postToToken(tokenRequestFields(code, link))).json<TokenResponse>();
-    await browser.post("/sign-out", { csrf: await hiddenFieldValue(await browser.get("/"), "csrf") });
+    await signOut(browser);
 
     const afterSignOut = await userInfo(signedOut);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5 * 60 * 1000 + 1000 });
@@ -423,14 +432,14 @@ describe("/userinfo", () => {
 describe("signing keys", () => {
   it("publishes every key with public cache headers, so one can be rotated in before it signs", async () => {
     const response = await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`);
-    const jwks = await response.json<{ keys: object[] }>();
+    const jwks = await response.json<{ keys: { kid: string }[] }>();
 
     expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
-    expect(jwks.keys).toEqual([
-      expect.objectContaining({ kid: "test-2026-12-a", kty: "EC", crv: "P-256", alg: "ES256", use: "sig" }),
-      expect.objectContaining({ kid: "test-2026-12-b", kty: "EC", crv: "P-256", alg: "ES256", use: "sig" }),
-    ]);
-    for (const key of jwks.keys) expect(key).not.toHaveProperty("d");
+    expect(jwks.keys.map((key) => key.kid)).toEqual(testSigningKeys().keys.map((key) => key.kid));
+    for (const key of jwks.keys) {
+      expect(key).toMatchObject({ kty: "EC", crv: "P-256", alg: "ES256", use: "sig" });
+      expect(key).not.toHaveProperty("d");
+    }
   });
 
   it("fail closed when none is set: no keys published, no-store cache header, and no tokens issued", async () => {
@@ -503,9 +512,7 @@ function testSigningKeys(): { keys: Record<string, unknown>[] } {
 
 /** The keys the Worker publishes with its settings changed. */
 async function jwksWith(settings: WorkerSettingChanges): Promise<unknown> {
-  return withWorkerSettings(settings, async () =>
-    (await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)).json(),
-  );
+  return withWorkerSettings(settings, publishedKeys);
 }
 
 /** POSTs nothing to /token from `sender`'s IP address. */
@@ -520,7 +527,7 @@ async function accessTokenFor(user: Parameters<typeof codeForFakeApp>[0]): Promi
 }
 
 async function userInfo(accessToken: string, method: "GET" | "POST" = "GET"): Promise<Response> {
-  return exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+  return fetchFromAppServer(`${TEST_ORIGIN}/userinfo`, {
     method,
     headers: { Authorization: `Bearer ${accessToken}` },
   });

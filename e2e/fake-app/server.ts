@@ -31,7 +31,8 @@ createServer((incoming, outgoing) => {
     console.error("The fake app failed", error);
     outgoing.writeHead(500).end("The fake app couldn't finish that.");
   });
-}).listen(PORT, () => console.log(`Fake app on ${ORIGIN}`));
+  // Loopback only, so nothing else on the network can reach it (and macOS doesn't ask to let it through the firewall).
+}).listen(PORT, "127.0.0.1", () => console.log(`Fake app on ${ORIGIN}`));
 
 async function respond(incoming: IncomingMessage, outgoing: ServerResponse): Promise<void> {
   const response = await handle(asRequest(incoming));

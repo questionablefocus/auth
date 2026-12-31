@@ -1,13 +1,13 @@
 import { addSessionCookies, type AuthClient } from "@questionablefocus/auth-client";
 import { carriesSessionCookie, sessionCookieName } from "@questionablefocus/auth-client/cookies";
 import type { User } from "@workos-inc/node";
-import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
 import { fakeAppAuth, FakeAppBrowser } from "./support/app-client";
+import { fetchFromAppServer } from "./support/app-server";
 import { continueToApp } from "./support/app-sign-in";
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
-import { requireRedirect, signIn } from "./support/sign-in";
+import { requireRedirect, signIn, signOut as signOutOfTheAuthService } from "./support/sign-in";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 const SESSION_COOKIE = "__Host-fake-app_session";
@@ -81,7 +81,7 @@ describe("the shared app client, signing in through the auth service", () => {
   it("signs the person out of the app at its next check once they've signed out of all apps", async () => {
     const auth = fakeAppAuth({ refreshAfterSeconds: 0.001 });
     const { app, browser } = await signedInToTheApp(auth, await seedPerson());
-    await browser.post("/sign-out", { csrf: await hiddenFieldValue(await browser.get("/"), "csrf") });
+    await signOutOfTheAuthService(browser);
     await pastTheRefreshInterval();
 
     const { session } = app.accept(await auth.getSession(app.request("/")));
@@ -228,7 +228,7 @@ describe("the shared app client, signing in through the auth service", () => {
       fetch: async (input, init) => {
         const request = new Request(input, init);
         if (request.url.endsWith("/.well-known/jwks.json")) throw new TypeError("Network connection lost");
-        return exports.default.fetch(request);
+        return fetchFromAppServer(request);
       },
     });
     await pastTheRefreshInterval();

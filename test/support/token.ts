@@ -1,15 +1,21 @@
 import type { User } from "@workos-inc/node";
-import { env, exports } from "cloudflare:workers";
-import { createLocalJWKSet, type JWTPayload, jwtVerify } from "jose";
+import { exports } from "cloudflare:workers";
+import { createLocalJWKSet, type JSONWebKeySet, type JWTPayload, jwtVerify } from "jose";
 import { expect } from "vitest";
 
-import { appCallback, type AppSignInLink, appSignInLink, continueToApp, FAKE_APP } from "./app-sign-in";
+import { grantInviteOnlyAccess } from "./app-access";
+import { fetchFromAppServer } from "./app-server";
+import {
+  appCallback,
+  type AppSignInLink,
+  appSignInLink,
+  continueToApp,
+  FAKE_APP,
+  FAKE_APP_SECRET,
+  INVITE_ONLY_APP,
+} from "./app-sign-in";
 import { TEST_ORIGIN, TestBrowser } from "./browser";
-import { workerSetting } from "./env";
 import { signIn } from "./sign-in";
-
-/** The fake app's client secret, as vitest.config.ts gives it to the Worker. */
-export const FAKE_APP_SECRET = workerSetting("FAKE_APP_CLIENT_SECRET");
 
 /**
  * Signs `user` in, in a new browser, and continues to the fake app, as far as the app's callback. Returns the code it was sent, the link
@@ -49,9 +55,6 @@ type AppClient = { id: string; secret: string } | null;
 
 const FAKE_APP_CLIENT: AppClient = { id: FAKE_APP.id, secret: FAKE_APP_SECRET };
 
-/** The invite-only fake app (app/apps.ts), which shares the fake app's client secret. */
-export const INVITE_ONLY_APP = { id: "fake-invite-only-app", secret: FAKE_APP_SECRET } as const;
-
 /** POSTs `fields` to /token, as `client`. */
 export async function postToToken(fields: Record<string, string>, client = FAKE_APP_CLIENT): Promise<Response> {
   return postAsApp("/token", fields, client);
@@ -63,7 +66,7 @@ async function postAsApp(path: string, fields: Record<string, string>, client: A
     const credentials = `${encodeURIComponent(client.id)}:${encodeURIComponent(client.secret)}`;
     headers.set("Authorization", `Basic ${btoa(credentials)}`);
   }
-  return exports.default.fetch(`${TEST_ORIGIN}${path}`, { method: "POST", headers, body: new URLSearchParams(fields) });
+  return fetchFromAppServer(`${TEST_ORIGIN}${path}`, { method: "POST", headers, body: new URLSearchParams(fields) });
 }
 
 /**
@@ -71,12 +74,9 @@ async function postAsApp(path: string, fields: Record<string, string>, client: A
  * signature against the published keys, ES256, issuer, audience, expiry. Throws if any check fails.
  */
 export async function verifiedIdToken(idToken: string) {
-  const jwks = await (
-    await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)
-  ).json<Parameters<typeof createLocalJWKSet>[0]>();
   const { payload, protectedHeader } = await jwtVerify<JWTPayload & Record<string, unknown>>(
     idToken,
-    createLocalJWKSet(jwks),
+    createLocalJWKSet(await publishedKeys()),
     {
       issuer: TEST_ORIGIN,
       audience: FAKE_APP.id,
@@ -84,6 +84,11 @@ export async function verifiedIdToken(idToken: string) {
     },
   );
   return { claims: payload, header: protectedHeader };
+}
+
+/** The public keys the Worker publishes for checking its tokens. */
+export async function publishedKeys(): Promise<JSONWebKeySet> {
+  return (await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)).json<JSONWebKeySet>();
 }
 
 /** What /token returns (RFC 6749 5.1). */
@@ -117,25 +122,6 @@ export async function postRefresh(refreshToken: string, client = FAKE_APP_CLIENT
 /** The app's server revoking a token at /revoke (RFC 7009), as `client`. */
 export async function postToRevoke(fields: Record<string, string>, client = FAKE_APP_CLIENT): Promise<Response> {
   return postAsApp("/revoke", fields, client);
-}
-
-/** Lists `user` among the accounts the invite-only fake app allows (Q1). */
-export async function grantInviteOnlyAccess(user: User): Promise<void> {
-  await env.CORE_DB.prepare(
-    `INSERT OR IGNORE INTO app_access (app_id, account_id, granted_at)
-     SELECT ?, id, ? FROM accounts WHERE workos_user_id = ?`,
-  )
-    .bind(INVITE_ONLY_APP.id, new Date().toISOString(), user.id)
-    .run();
-}
-
-/** Takes `user` off the invite-only fake app's list. */
-export async function revokeInviteOnlyAccess(user: User): Promise<void> {
-  await env.CORE_DB.prepare(
-    "DELETE FROM app_access WHERE app_id = ? AND account_id = (SELECT id FROM accounts WHERE workos_user_id = ?)",
-  )
-    .bind(INVITE_ONLY_APP.id, user.id)
-    .run();
 }
 
 /**

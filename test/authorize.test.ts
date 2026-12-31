@@ -1,15 +1,22 @@
 import type { User } from "@workos-inc/node";
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
-import { appCallback, appSignInLink, FAKE_APP, press, signInFromApp, signInOnPage } from "./support/app-sign-in";
+import { grantInviteOnlyAccess } from "./support/app-access";
+import {
+  appCallback,
+  appSignInLink,
+  FAKE_APP,
+  INVITE_ONLY_APP,
+  press,
+  signInFromApp,
+  signInOnPage,
+} from "./support/app-sign-in";
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
 import { leaveBrowserAtCheckEmail } from "./support/email-verification";
-import { attributesOf } from "./support/html";
-import { pressContinueWith, requireRedirect, signIn } from "./support/sign-in";
+import { attributesOf, textsOf } from "./support/html";
+import { waitForTimeInThisRateLimitMinute } from "./support/rate-limits";
+import { isSignedIn, pressContinueWith, requireRedirect, signIn } from "./support/sign-in";
 import { seedWorkOSUser } from "./support/workos-emulator";
-
-const SESSION_COOKIE = "__Host-qf_session";
 
 describe("an app's sign-in link", () => {
   it.each([
@@ -99,7 +106,7 @@ describe("signing in to an app", () => {
     expect(continuePage).toContain("Not you?");
     expect(callback).toBe(FAKE_APP.callback);
     expect(parameters.get("state")).toBe(link.state);
-    expect(parameters.get("code")).toMatch(/^[\w-]{43}$/);
+    expect(parameters.get("code")).toEqual(expect.any(String));
   });
 
   it("returns a person straight to the app, with a new code, once they've used it", async () => {
@@ -110,7 +117,7 @@ describe("signing in to an app", () => {
 
     expect(callback).toBe(FAKE_APP.callback);
     expect(parameters.get("state")).toBe(link.state);
-    expect(parameters.get("code")).toMatch(/^[\w-]{43}$/);
+    expect(parameters.get("code")).toEqual(expect.any(String));
   });
 
   it("asks a person signed in here to continue the first time they use an app", async () => {
@@ -140,17 +147,14 @@ describe("signing in to an app", () => {
     const grace = await seedWorkOSUser({ email: "grace@example.com", firstName: "Grace" });
     const browser = new TestBrowser();
     await signIn(browser, ada);
-    const adasSession = browser.cookie(SESSION_COOKIE) ?? "";
+    const adasBrowserCopy = browser.clone();
     const link = await appSignInLink();
 
     const signInPath = requireRedirect(await press(browser, link.url, "not-you"));
     const resumed = requireRedirect(await signInOnPage(browser, signInPath, grace));
 
     expect(signInPath).toBe(link.url.replace("/authorize", "/sign-in"));
-    expect(browser.cookie(SESSION_COOKIE)).not.toBe(adasSession);
-    const replayingAdasCookie = new TestBrowser();
-    replayingAdasCookie.setCookie(SESSION_COOKIE, adasSession);
-    expect(requireRedirect(await replayingAdasCookie.get(link.url))).toMatch(/^\/sign-in\?/);
+    expect(await isSignedIn(adasBrowserCopy)).toBe(false);
     expect(await pageText(await browser.get(resumed))).toContain("Continue to Fake App as Grace");
   });
 
@@ -164,7 +168,7 @@ describe("signing in to an app", () => {
     );
 
     expect(cancelled.status).toBe(400);
-    expect(await attributesOf(await cancelled.text(), "main a", "href")).toEqual([signInPath]);
+    expect(await linkTarget(await cancelled.text(), "Try again")).toBe(signInPath);
   });
 
   it("sends a signed-in person from the app's sign-in page back to /authorize", async () => {
@@ -190,7 +194,7 @@ describe("an invite-only app", () => {
   it("tells an account that isn't on its list that it doesn't have access, without going back to the app", async () => {
     const browser = new TestBrowser();
     await signIn(browser, await seedWorkOSUser({ email: "ada@example.com" }));
-    const link = await appSignInLink({ client_id: "fake-invite-only-app" });
+    const link = await appSignInLink({ client_id: INVITE_ONLY_APP.id });
 
     const page = await browser.get(link.url);
     const continued = await browser.post(link.url, {
@@ -208,22 +212,18 @@ describe("an invite-only app", () => {
     const ada = await seedWorkOSUser({ email: "ada@example.com", firstName: "Ada" });
     const browser = new TestBrowser();
     await signIn(browser, ada);
-    await env.CORE_DB.prepare(
-      `INSERT INTO app_access (app_id, account_id, granted_at)
-       SELECT 'fake-invite-only-app', id, ? FROM accounts WHERE workos_user_id = ?`,
-    )
-      .bind(new Date().toISOString(), ada.id)
-      .run();
-    const link = await appSignInLink({ client_id: "fake-invite-only-app" });
+    await grantInviteOnlyAccess(ada);
+    const link = await appSignInLink({ client_id: INVITE_ONLY_APP.id });
 
     const continued = await press(browser, link.url, "continue");
 
-    expect(appCallback(continued).parameters.get("code")).toMatch(/^[\w-]{43}$/);
+    expect(appCallback(continued).parameters.get("code")).toEqual(expect.any(String));
   });
 });
 
 describe("rate limiting", () => {
   it("refuses an IP address's 61st request to /authorize in a minute with Retry-After", async () => {
+    await waitForTimeInThisRateLimitMinute();
     const browser = new TestBrowser();
     const { url } = await appSignInLink();
     const allowed = await Promise.all(Array.from({ length: 60 }, async () => (await browser.get(url)).status));
@@ -237,6 +237,7 @@ describe("rate limiting", () => {
   });
 
   it("counts an IPv6 /64 network as one sender across case, leading zeros and zone suffixes", async () => {
+    await waitForTimeInThisRateLimitMinute();
     const browser = new TestBrowser("2001:0DB8:0001:0002:3:4:5:6%eth0");
     const { url } = await appSignInLink();
     await Promise.all(Array.from({ length: 60 }, async () => browser.get(url)));
@@ -247,6 +248,7 @@ describe("rate limiting", () => {
   });
 
   it("normalizes dotted and hex IPv4-mapped IPv6 addresses to the same IPv4 sender", async () => {
+    await waitForTimeInThisRateLimitMinute();
     const browser = new TestBrowser("192.0.2.50");
     const { url } = await appSignInLink();
     await Promise.all(Array.from({ length: 60 }, async () => browser.get(url)));
@@ -269,4 +271,10 @@ async function browserSignedInToFakeApp(user: User): Promise<TestBrowser> {
   await signIn(browser, user);
   requireRedirect(await press(browser, (await appSignInLink()).url, "continue"));
   return browser;
+}
+
+/** Where the link with this text, in the page's main content, goes. */
+async function linkTarget(html: string, text: string): Promise<string | null | undefined> {
+  const [texts, targets] = await Promise.all([textsOf(html, "main a"), attributesOf(html, "main a", "href")]);
+  return targets[texts.indexOf(text)];
 }

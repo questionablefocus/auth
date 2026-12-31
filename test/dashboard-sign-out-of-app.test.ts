@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { appCallback, appSignInLink, continueToApp } from "./support/app-sign-in";
+import { appCallback, appSignInLink, continueToApp, INVITE_ONLY_APP } from "./support/app-sign-in";
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
 import { textsOf } from "./support/html";
 import { requireRedirect, signIn } from "./support/sign-in";
 import {
   codeForFakeApp,
   expectInvalidGrant,
-  INVITE_ONLY_APP,
   postRefresh,
   postToRevoke,
   postToToken,
