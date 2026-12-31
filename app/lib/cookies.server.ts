@@ -21,8 +21,10 @@ export function clearedHostCookie(name: CookieName): string {
 export function readCookie(request: Request, name: CookieName): string | undefined {
   const header = request.headers.get("Cookie") ?? "";
   for (const pair of header.split(";")) {
-    const [key, ...value] = pair.trim().split("=");
-    if (key === name) return value.join("=");
+    const trimmed = pair.trim();
+    const equals = trimmed.indexOf("=");
+    if (equals === -1) continue;
+    if (trimmed.slice(0, equals) === name) return trimmed.slice(equals + 1);
   }
   return undefined;
 }

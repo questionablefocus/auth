@@ -1,8 +1,11 @@
-import { data } from "react-router";
+import { data, Link } from "react-router";
 
+import { CARD, PRIMARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { SignInProblem } from "~/components/sign-in-problem";
-import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
+import { readCookie, SIGN_IN_COOKIE } from "~/lib/cookies.server";
+import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
+import { clearedSignInCookie } from "~/lib/pending-sign-ins.server";
 import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
 import { SIGN_IN_PROVIDER_NAMES } from "~/lib/sign-in-providers";
 import { finishSignInWithEmailCode, respondToSignInStep, signInAwaitingEmailCode } from "~/lib/workos-sign-in.server";
@@ -15,7 +18,10 @@ export function meta(): Route.MetaDescriptors {
 
 export async function loader({ request }: Route.LoaderArgs) {
   const awaiting = await signInAwaitingEmailCode(request);
-  if (!awaiting) return respondToSignInStep({ problem: "expired", cookies: [], appSignInQuery: null });
+  if (!awaiting) {
+    const cookies = readCookie(request, SIGN_IN_COOKIE) !== undefined ? [clearedSignInCookie] : [];
+    return respondToSignInStep({ problem: "expired", cookies, appSignInQuery: null });
+  }
   const { csrfToken, headers } = csrfTokenForForms(request);
   return data({ ...awaiting, csrfToken }, { headers });
 }
@@ -23,9 +29,10 @@ export async function loader({ request }: Route.LoaderArgs) {
 /** Finishes the sign-in with the emailed code, or asks again when the code is wrong or couldn't be checked. */
 export async function action({ request }: Route.ActionArgs) {
   await requireWithinSignInRateLimit(request, "check-email");
-  const form = await request.formData();
-  await requireCsrfToken(request, form);
-  const step = await finishSignInWithEmailCode(request, String(form.get("code") ?? "").trim());
+  const form = await requireCsrfForm(request);
+  const raw = form.get("code");
+  const code = typeof raw === "string" ? raw.trim() : "";
+  const step = await finishSignInWithEmailCode(request, code);
   if ("codeError" in step) return data(step, { status: step.codeError === "wrong" ? 400 : 503 });
   return respondToSignInStep(step);
 }
@@ -41,7 +48,7 @@ export default function CheckEmail({ loaderData, actionData }: Route.ComponentPr
   const codeError = actionData && "codeError" in actionData ? CODE_ERROR_MESSAGES[actionData.codeError] : null;
 
   return (
-    <section aria-labelledby="check-email" className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+    <section aria-labelledby="check-email" className={CARD}>
       <h1 id="check-email" className="text-2xl font-semibold">
         Confirm this is your email
       </h1>
@@ -52,15 +59,15 @@ export default function CheckEmail({ loaderData, actionData }: Route.ComponentPr
       <form method="post" className="mt-6 flex flex-col gap-2">
         <CsrfField token={loaderData.csrfToken} />
         <label htmlFor="code" className="font-medium">
-          Code
+          6-digit code
         </label>
         <input
           id="code"
           name="code"
           inputMode="numeric"
           autoComplete="one-time-code"
-          pattern="[0-9]{6}"
-          maxLength={6}
+          pattern="\s*[0-9]{6}\s*"
+          title="Enter the 6-digit code from your email"
           required
           aria-invalid={codeError ? true : undefined}
           aria-describedby={codeError ? "code-error" : undefined}
@@ -71,13 +78,16 @@ export default function CheckEmail({ loaderData, actionData }: Route.ComponentPr
             {codeError}
           </p>
         )}
-        <button
-          type="submit"
-          className="mt-4 h-12 rounded-lg bg-stone-900 px-5 font-medium text-white hover:bg-stone-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
-        >
+        <button type="submit" className={`mt-4 ${PRIMARY_BUTTON}`}>
           Continue
         </button>
       </form>
+      <Link
+        to={loaderData.retryUrl}
+        className="mt-4 inline-flex font-medium text-stone-700 underline underline-offset-4 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
+      >
+        Start again
+      </Link>
     </section>
   );
 }

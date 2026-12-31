@@ -5,11 +5,12 @@ import {
   GenericServerException,
   OauthException,
 } from "@workos-inc/node";
-import { env, waitUntil } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
 import { data, redirect } from "react-router";
 
 import { findOrCreateAccount } from "./accounts.server";
 import { signInUrl, urlAfterSignIn } from "./authorize-request.server";
+import { clearedHostCookie, CSRF_COOKIE } from "./cookies.server";
 import {
   beginPendingSignIn,
   clearedSignInCookie,
@@ -19,9 +20,10 @@ import {
   type SignInAtProvider,
   takePendingSignIn,
 } from "./pending-sign-ins.server";
-import { clearedSessionCookie, replaceSession, revokeSessionInCookie } from "./sessions.server";
+import { replaceSession } from "./sessions.server";
 import { SIGN_IN_PROBLEM_STATUS, type SignInProblem } from "./sign-in-problem";
 import { SIGN_IN_PROVIDERS, type SignInProvider } from "./sign-in-providers";
+import { describeError, revokeWorkOSSessionInBackground, workosSessionIdFrom } from "./sign-out.server";
 import { newToken } from "./tokens.server";
 import { createWorkOSClient, isWorkOSConfigured } from "./workos.server";
 
@@ -58,18 +60,18 @@ export async function startWorkOSSignIn(
   const workos = createWorkOSClient(env);
   const state = newToken();
   const pkce = await workos.pkce.generate();
-  const signInCookie = await beginPendingSignIn({
-    provider,
-    state,
-    codeVerifier: pkce.codeVerifier,
-    appSignInQuery,
-  });
   const authorizationUrl = workos.userManagement.getAuthorizationUrl({
     provider: SIGN_IN_PROVIDERS[provider],
     redirectUri: new URL("/callback/workos", request.url).href,
     state,
     codeChallenge: pkce.codeChallenge,
     codeChallengeMethod: "S256",
+  });
+  const signInCookie = await beginPendingSignIn(request, {
+    provider,
+    state,
+    codeVerifier: pkce.codeVerifier,
+    appSignInQuery,
   });
   return { redirectTo: authorizationUrl, cookies: [signInCookie] };
 }
@@ -80,15 +82,17 @@ export async function startWorkOSSignIn(
  */
 export async function finishWorkOSSignIn(request: Request): Promise<SignInStep> {
   const callback = new URL(request.url).searchParams;
-  const pending = await takePendingSignIn(request, callback.get("state"));
-  const cookies = pending ? [clearedSignInCookie] : [];
-  const appSignInQuery = pending?.appSignInQuery ?? null;
+  const taken = await takePendingSignIn(request, callback.get("state"));
+  const cookies = taken.status === "missing" ? [] : [clearedSignInCookie];
+  const appSignInQuery =
+    taken.status === "found" ? taken.pending.appSignInQuery : taken.status === "expired" ? taken.appSignInQuery : null;
   const providerError = callback.get("error");
   if (providerError) {
     return { problem: providerError === "access_denied" ? "cancelled" : "provider-error", cookies, appSignInQuery };
   }
   const code = callback.get("code");
-  if (!pending || !code) return { problem: "expired", cookies, appSignInQuery };
+  if (taken.status !== "found" || !code) return { problem: "expired", cookies, appSignInQuery };
+  const { pending } = taken;
 
   let authentication;
   try {
@@ -126,9 +130,9 @@ export async function stepAfterRefusedSignIn(
 /** What the "Check your email" page shows, or null when this browser has no sign-in waiting for a code. */
 export async function signInAwaitingEmailCode(
   request: Request,
-): Promise<{ email: string; provider: SignInProvider } | null> {
+): Promise<{ email: string; provider: SignInProvider; retryUrl: string } | null> {
   const pending = await findSignInAwaitingEmailCode(request);
-  return pending && { email: pending.email, provider: pending.provider };
+  return pending && { email: pending.email, provider: pending.provider, retryUrl: signInUrl(pending.appSignInQuery) };
 }
 
 /** Where entering an emailed code leads: a sign-in step, or the code page again with what went wrong. */
@@ -182,54 +186,40 @@ async function completeSignIn(
     workosSessionIdFrom(authentication.accessToken),
   );
   if (retiredWorkOSSessionId) revokeWorkOSSessionInBackground(retiredWorkOSSessionId);
-  return { redirectTo: urlAfterSignIn(appSignInQuery), cookies: [...cookies, sessionCookie] };
+  return {
+    redirectTo: urlAfterSignIn(appSignInQuery),
+    cookies: [...cookies, sessionCookie, clearedHostCookie(CSRF_COOKIE)],
+  };
 }
 
 /** WorkOS's pending token and the address it emailed a code to, if `error` is `email_verification_required`. */
 function emailCodeChallengeFrom(error: unknown): { pendingAuthenticationToken: string; email: string } | null {
   if (!(error instanceof AuthenticationException) || error.code !== "email_verification_required") return null;
   const { pendingAuthenticationToken } = error;
-  const { email } = error.rawData;
-  return typeof pendingAuthenticationToken === "string" && typeof email === "string" && email
+  const email = error.rawData?.email;
+  return typeof pendingAuthenticationToken === "string" &&
+    pendingAuthenticationToken.length > 0 &&
+    typeof email === "string" &&
+    email.length > 0
     ? { pendingAuthenticationToken, email }
     : null;
 }
 
-/** WorkOS's codes for an emailed code it won't take any more. */
-const EMAIL_CODE_NO_LONGER_ACCEPTED = new Set([
-  "one_time_code_expired",
-  "one_time_code_previously_used",
-  "one_time_code_too_many_attempts",
-]);
-
-/** How WorkOS refused an emailed code. It answers 400 with a `code`, which the SDK throws as either exception. */
+/**
+ * How WorkOS refused an emailed code. A wrong code can be tried again; other 400/403 auth or token refusals (expired,
+ * used, too many tries, invalid/expired pending token, invalid_grant, or another auth step) can't succeed by retrying
+ * the same code, so the sign-in starts again. 5xx, network errors and 429 stay retryable (`null`).
+ */
 function emailCodeRefusalFrom(error: unknown): "wrong" | "no-longer-accepted" | null {
-  if (!(error instanceof GenericServerException || error instanceof BadRequestException)) return null;
-  if (error.code === "invalid_one_time_code") return "wrong";
-  return error.code && EMAIL_CODE_NO_LONGER_ACCEPTED.has(error.code) ? "no-longer-accepted" : null;
-}
-
-/**
- * Signs this browser out: revokes its session and, in the background, the WorkOS session it started. Returns the
- * cookie that clears it.
- */
-export async function signOutThisBrowser(request: Request): Promise<string> {
-  const workosSessionId = await revokeSessionInCookie(request);
-  if (workosSessionId) revokeWorkOSSessionInBackground(workosSessionId);
-  return clearedSessionCookie;
-}
-
-/**
- * Ends the WorkOS session a sign-in started, after the response, if WorkOS still has it. Best-effort: we never refresh
- * WorkOS sessions, so it has usually expired already (PLAN 1.3).
- */
-function revokeWorkOSSessionInBackground(sessionId: string): void {
-  const revoke = async () => createWorkOSClient(env).userManagement.revokeSession({ sessionId });
-  waitUntil(
-    revoke().catch((error: unknown) => {
-      console.warn("Couldn't revoke the WorkOS session (it has usually expired already)", describeError(error));
-    }),
-  );
+  if (error instanceof OauthException) {
+    return error.error === "invalid_grant" ? "no-longer-accepted" : null;
+  }
+  if (error instanceof AuthenticationException) return "no-longer-accepted";
+  if (error instanceof BadRequestException || error instanceof GenericServerException) {
+    if (error.code === "invalid_one_time_code") return "wrong";
+    if (error.status === 400 || error.status === 403) return "no-longer-accepted";
+  }
+  return null;
 }
 
 /**
@@ -241,27 +231,4 @@ function problemFromWorkOSError(error: unknown): SignInProblem {
   if (error instanceof OauthException && error.error === "invalid_grant") return "expired";
   console.error("WorkOS couldn't finish a sign-in", describeError(error));
   return "unavailable";
-}
-
-/** An error's kind, status and code, never its message, which can carry a person's email address. */
-function describeError(error: unknown): { name: string; status?: unknown; code?: unknown } {
-  if (!(error instanceof Error)) return { name: typeof error };
-  return {
-    name: error.name,
-    status: "status" in error ? error.status : undefined,
-    code: "code" in error ? error.code : "error" in error ? error.error : undefined,
-  };
-}
-
-/** The WorkOS session ID (`sid`) in the access token WorkOS just gave us over TLS, so no signature check is needed. */
-function workosSessionIdFrom(accessToken: string): string | null {
-  try {
-    const payload = accessToken.split(".")[1] ?? "";
-    const claims: unknown = JSON.parse(atob(payload.replaceAll("-", "+").replaceAll("_", "/")));
-    return typeof claims === "object" && claims !== null && "sid" in claims && typeof claims.sid === "string"
-      ? claims.sid
-      : null;
-  } catch {
-    return null;
-  }
 }

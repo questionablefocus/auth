@@ -3,10 +3,11 @@ import { data, redirect } from "react-router";
 import { AccountSummary } from "~/components/account-summary";
 import { CARD, InvalidLinkPage, PRIMARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
-import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
+import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
+import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
 import { type SignedInAccount, signedInAccount } from "~/lib/sessions.server";
 import { type BackToApp, checkSignOutRequest } from "~/lib/sign-out-request.server";
-import { signOutThisBrowser } from "~/lib/workos-sign-in.server";
+import { signOutThisBrowser } from "~/lib/sign-out.server";
 
 import type { Route } from "./+types/sign-out";
 
@@ -33,11 +34,14 @@ export async function loader({ request }: Route.LoaderArgs) {
  * (or the account page). The account page's sign-out posts here too.
  */
 export async function action({ request }: Route.ActionArgs) {
-  await requireCsrfToken(request, await request.formData());
+  await requireWithinSignInRateLimit(request, "sign-out");
+  await requireCsrfForm(request);
   const signOut = checkSignOutRequest(new URL(request.url).searchParams);
   if (signOut.outcome === "invalid") return invalidLinkPage();
-  const cookie = await signOutThisBrowser(request);
-  return redirect(signOut.backToApp?.afterSigningOut ?? "/", { headers: { "Set-Cookie": cookie } });
+  const cookies = await signOutThisBrowser(request);
+  const headers = new Headers();
+  for (const cookie of cookies) headers.append("Set-Cookie", cookie);
+  return redirect(signOut.backToApp?.afterSigningOut ?? "/", { headers });
 }
 
 function invalidLinkPage() {

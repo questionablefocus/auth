@@ -5,10 +5,10 @@ import { CARD, InvalidLinkPage, PRIMARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { continueToApp, mayContinueSilently, mayUseApp } from "~/lib/app-sign-ins.server";
 import { type AuthorizeRequest, checkAuthorizeRequest, signInUrl } from "~/lib/authorize-request.server";
-import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
+import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
 import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
 import { type SignedInAccount, signedInSession } from "~/lib/sessions.server";
-import { signOutThisBrowser } from "~/lib/workos-sign-in.server";
+import { signOutThisBrowser } from "~/lib/sign-out.server";
 
 import type { Route } from "./+types/authorize";
 
@@ -22,7 +22,8 @@ export function meta(): Route.MetaDescriptors {
  * since, they're asked "Continue to <app> as …?".
  */
 export async function loader({ request }: Route.LoaderArgs) {
-  const checked = await checkedAppSignIn(request);
+  if (request.method === "GET") await requireWithinSignInRateLimit(request, "authorize");
+  const checked = checkedAppSignIn(request);
   if (checked.refusal) return checked.refusal;
   const { appSignIn } = checked;
   const admitted = await sessionAdmittedTo(appSignIn, request);
@@ -41,14 +42,17 @@ export async function loader({ request }: Route.LoaderArgs) {
  * and starts signing in again.
  */
 export async function action({ request }: Route.ActionArgs) {
-  const form = await request.formData();
-  await requireCsrfToken(request, form);
-  const checked = await checkedAppSignIn(request);
+  await requireWithinSignInRateLimit(request, "authorize");
+  const form = await requireCsrfForm(request);
+  const checked = checkedAppSignIn(request);
   if (checked.refusal) return checked.refusal;
   const { appSignIn } = checked;
   const intent = form.get("intent");
   if (intent === "not-you") {
-    return redirect(signInUrl(appSignIn.query), { headers: { "Set-Cookie": await signOutThisBrowser(request) } });
+    const cookies = await signOutThisBrowser(request);
+    const headers = new Headers();
+    for (const cookie of cookies) headers.append("Set-Cookie", cookie);
+    return redirect(signInUrl(appSignIn.query), { headers });
   }
   if (intent !== "continue") throw data("That isn't something this page does.", { status: 400 });
   const admitted = await sessionAdmittedTo(appSignIn, request);
@@ -57,12 +61,10 @@ export async function action({ request }: Route.ActionArgs) {
 }
 
 /**
- * The request's app sign-in, within the rate limit. A link from no registered app, or to a callback the app hasn't
- * registered, is refused on our own page (`refusal`) and never redirected anywhere. Other problems go back to the app
- * as an OAuth error.
+ * The request's app sign-in. A link from no registered app, or to a callback the app hasn't registered, is refused on
+ * our own page (`refusal`) and never redirected anywhere. Other problems go back to the app as an OAuth error.
  */
-async function checkedAppSignIn(request: Request) {
-  await requireWithinSignInRateLimit(request, "authorize");
+function checkedAppSignIn(request: Request) {
   const check = checkAuthorizeRequest(new URL(request.url).searchParams);
   if (check.outcome === "error") throw redirect(check.redirectTo);
   if (check.outcome === "invalid-link") return { refusal: data({ view: "invalid-link" } as const, { status: 400 }) };

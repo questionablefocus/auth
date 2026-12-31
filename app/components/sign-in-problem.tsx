@@ -2,6 +2,8 @@ import { Link } from "react-router";
 
 import type { SignInProblem as Problem } from "~/lib/sign-in-problem";
 
+import { CARD, PRIMARY_BUTTON } from "./card";
+
 /** What each problem means to the person signing in. Never WorkOS's own error text. */
 const PROBLEM_COPY: Record<Problem, { title: string; explanation: string; canRetry: boolean }> = {
   cancelled: {
@@ -41,16 +43,13 @@ const PROBLEM_COPY: Record<Problem, { title: string; explanation: string; canRet
 export function SignInProblem({ problem, retryUrl }: { problem: Problem; retryUrl: string }) {
   const { title, explanation, canRetry } = PROBLEM_COPY[problem];
   return (
-    <section aria-labelledby="sign-in-problem" className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+    <section aria-labelledby="sign-in-problem" className={CARD}>
       <h1 id="sign-in-problem" className="text-2xl font-semibold">
         {title}
       </h1>
       <p className="mt-2 text-stone-700">{explanation}</p>
       {canRetry && (
-        <Link
-          to={retryUrl}
-          className="mt-6 inline-flex h-11 items-center rounded-lg bg-stone-900 px-5 font-medium text-white hover:bg-stone-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
-        >
+        <Link to={retryUrl} className={`mt-6 inline-flex items-center ${PRIMARY_BUTTON}`}>
           Try again
         </Link>
       )}

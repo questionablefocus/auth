@@ -4,8 +4,9 @@ import { finishWorkOSSignIn, respondToSignInStep } from "~/lib/workos-sign-in.se
 
 import type { Route } from "./+types/callback.workos";
 
-export function meta(): Route.MetaDescriptors {
-  return [{ title: "Signing in · Questionable Focus" }];
+export function meta({ loaderData }: Route.MetaArgs): Route.MetaDescriptors {
+  const title = loaderData?.problem ? "Sign-in problem · Questionable Focus" : "Signing in · Questionable Focus";
+  return [{ title }];
 }
 
 /** Where WorkOS sends the person back. Signs them in and shows their account, or explains what went wrong. */
