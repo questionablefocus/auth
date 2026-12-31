@@ -49,10 +49,12 @@ export default defineConfig({
           FAKE_APP_CLIENT_SECRET: FAKE_APP_CLIENT_SECRET,
           ID_TOKEN_SIGNING_KEYS: JSON.stringify(TEST_SIGNING_KEYS),
           CORE_DB_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, "migrations/core")),
-          // Set here so a local .dev.vars (copied into the build) never points tests at real WorkOS.
+          // Set here so a local .dev.vars (copied into the build) never leaks real WorkOS or app secrets into tests.
           WORKOS_API_KEY: "sk_test_default",
           WORKOS_CLIENT_ID: "client_emulator",
           WORKOS_API_URL: requireEmulatorUrl(inject("workosEmulatorUrl")),
+          HIKING_CLIENT_SECRET: "",
+          DAILIES_CLIENT_SECRET: "",
         },
       },
     })),

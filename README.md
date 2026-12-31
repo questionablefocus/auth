@@ -36,12 +36,12 @@ Code layout: `app/` is the React Router app (routes in `app/routes.ts`, server-o
 | `GET /sign-in` | The sign-in page: "Continue with Google" and "Continue with Microsoft". Sends a signed-in person to `/`. With an app sign-in's parameters (from `/authorize`), it says which app, and a signed-in person goes back to `/authorize` |
 | `POST /sign-in` | Starts a sign-in with the chosen `provider`, carrying any app sign-in in the URL, and redirects to it through WorkOS. "Sign-in isn't available yet" (503) while `WORKOS_API_KEY` is unset |
 | `GET /authorize` | An app's sign-in link: `client_id`, `redirect_uri`, `response_type=code`, `state`, `code_challenge`, `code_challenge_method=S256`, optional `nonce` and `scope` (`openid email profile`). An unknown app or callback gets "This sign-in link isn't right" (400) and is never redirected; other problems go back to the callback as an OAuth `error` with the `state`. Signed out: to `/sign-in` with the request. Signed in: "You don't have access to <app>" (403) for an invite-only app that doesn't list the account, "Continue to <app> as …" the first time or after signing out of an app, otherwise straight back to the callback with `code` and `state` |
+| `POST /authorize` | The Continue page's buttons, posted to the same URL: `intent=continue` records the app's use and redirects to the callback with a code; `intent=not-you` signs out of all apps and goes back to `/sign-in` with the same request |
 | `POST /token` | An app's server exchanges a code (`grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`) or refreshes (`grant_type=refresh_token`, `refresh_token`), with the app's client secret as HTTP Basic or `client_id` and `client_secret` in the form. Returns `{ access_token, token_type: "Bearer", expires_in: 300, id_token, refresh_token }`, or an OAuth error: `invalid_grant` for a code that's used, expired, or doesn't match the app, callback or verifier, or a refresh token that's retired, revoked or expired, or whose person has signed out or lost access; `invalid_client` (401) for a wrong secret; `server_error` (503) while the app's secret or the signing key isn't set |
 | `POST /revoke` | An app's server signs the person out of the app (RFC 7009): `token` (the refresh token), with the same client authentication as `/token`. An empty 200 for any token, whether or not it knows it |
 | `GET` or `POST /userinfo` | With `Authorization: Bearer <access token>`: the person's `sub`, `email`, `email_verified`, `name` and `picture`, while the token (5 minutes) and their auth session last. Otherwise 401 with a `WWW-Authenticate: Bearer` challenge |
 | `GET /.well-known/jwks.json` | The public keys ID tokens are signed with (`{ "keys": [] }` until one is set) |
 | `GET /.well-known/openid-configuration` | OpenID Connect discovery: issuer (this origin), endpoints (including `revocation_endpoint`), the `authorization_code` and `refresh_token` grants, ES256, `S256`, the client authentication methods |
-| `POST /authorize` | The Continue page's buttons, posted to the same URL: `intent=continue` records the app's use and redirects to the callback with a code; `intent=not-you` signs out of all apps and goes back to `/sign-in` with the same request |
 | `GET /callback/workos` | Where WorkOS sends the person back. Starts a session and redirects to `/`, or explains what went wrong |
 | `GET /check-email` | The code entry page, when a sign-in is waiting for an emailed code. Otherwise "This sign-in has expired" |
 | `POST /check-email` | Finishes the sign-in with the `code`: redirects to `/`, asks again if the code is wrong, or says to start again if it has expired |
@@ -110,7 +110,7 @@ Other apps can use any OIDC client library instead, pointed at `https://auth.que
 | `pnpm test` | Build the client and the Worker, then run the Worker tests (Vitest with `@cloudflare/vitest-plugin`) against the built Worker, through HTTP, each file with a freshly migrated local D1. They start their own WorkOS emulator (see Testing) |
 | `pnpm e2e` | Playwright tests, desktop and mobile Chromium, against a production build on port 4182 (with the local D1 migrated) and its own interactive WorkOS emulator on the next port, seeded from `workos-emulate.config.yaml` and the fake app (`e2e/fake-app/server.ts`) on the one after (set `PLAYWRIGHT_PORT` to use others, and `PLAYWRIGHT_WORKOS_PORT` or `PLAYWRIGHT_FAKE_APP_PORT` for one alone). Run `pnpm exec playwright install chromium` once first |
 | `pnpm preview` | Build and serve the production build locally, with your `.dev.vars` (the build's own copy keeps only the required secrets) |
-| `pnpm deploy:production` | Build and deploy to production by hand, tagged with the current commit. Normally CI does this |
+| `pnpm deploy:production` | Build, migrate production D1 and deploy to production by hand, tagged with the current commit. Normally CI does this |
 
 ### Running locally against the WorkOS emulator
 
@@ -129,7 +129,7 @@ WORKOS_CLIENT_ID=client_01JPJHZN8G9VCX2DJA6ETB34ZM
 WORKOS_API_URL=
 ```
 
-An empty `WORKOS_API_URL` means the real API. Staging accepts the redirect `http://localhost:5173/callback/workos`, so run `pnpm dev` on its default port.
+An empty `WORKOS_API_URL` means the real API. Keep `ID_TOKEN_SIGNING_KEYS` and `FAKE_APP_CLIENT_SECRET` from `.dev.vars.example` if you also want to test app sign-in locally against staging. Staging accepts the redirect `http://localhost:5173/callback/workos`, so run `pnpm dev` on its default port.
 
 ### Testing
 
@@ -150,12 +150,12 @@ An empty `WORKOS_API_URL` means the real API. Staging accepts the redirect `http
 | Check | Runs when the PR changes |
 |---|---|
 | **Lint, format and typecheck** | Anything but Markdown and `docs/` |
-| **Worker tests** | The app (`app/`, `workers/`, `migrations/`, `scripts/`, `package.json`, `pnpm-lock.yaml`, `.nvmrc`, `.dev.vars.example`, the Vite, React Router, TypeScript and Wrangler config), the client (`packages/`), `test/`, `vitest.config.ts`, or CI itself (`ci.yml`, `.github/actions/`) |
+| **Worker tests** | The app (`app/`, `public/`, `workers/`, `migrations/`, `scripts/`, `package.json`, `pnpm-lock.yaml`, `.nvmrc`, `.dev.vars.example`, the Vite, React Router, TypeScript and Wrangler config), the client (`packages/`), `test/`, `vitest.config.ts`, or CI itself (`ci.yml`, `.github/actions/`) |
 | **End-to-end tests** | The app, the client, `e2e/`, `playwright.config.ts`, `workos-emulate.config.yaml`, or CI itself |
 
 A single **CI result** check sums them up (skipped checks pass), so it's the only check branch protection needs. A docs-only PR runs none of them. Superseded PR runs are cancelled. There are no PR previews yet.
 
-**Merging to `main`.** CI doesn't repeat the checks, because the PR ran them. It compares the merge with the commit production runs (from `/api/health`). If anything that can change production differs, CI applies any new D1 migrations to `auth-core`, deploys to https://auth.questionablefocus.com and checks that `/api/health` reports the new commit. Docs, the client (`packages/`), the tests (`test/`, `e2e/`, their config and `workos-emulate.config.yaml`), `dependabot.yml` and the client's publish workflow don't count. When `pnpm-lock.yaml` or the Playwright browser action changes, CI also caches the Playwright browser on `main`, because PR runs can only restore caches from `main` or their own branch.
+**Merging to `main`.** CI doesn't repeat the checks, because the PR ran them. It compares the merge with the commit production runs (from `/api/health`). If anything that can change production differs, CI builds, applies any new D1 migrations to `auth-core`, deploys to https://auth.questionablefocus.com and checks that `/api/health` reports the new commit. Docs, the client (`packages/`), the tests (`test/`, `e2e/`, their config, the Playwright browser action and `workos-emulate.config.yaml`), local tooling config (`.dev.vars.example`, `.oxlintrc.json`, `.oxfmtrc.json`, `.gitignore`, `.mcp.json`), `dependabot.yml` and the client's publish workflow don't count. When `pnpm-lock.yaml` or the Playwright browser action changes, CI also caches the Playwright browser on `main`, because PR runs can only restore caches from `main` or their own branch.
 
 **Releasing the client.** Pushing a `client-v<version>` tag runs `.github/workflows/publish-client.yml`, which publishes `packages/client` to GitHub Packages with the workflow's own token (`packages: write`), so it needs no secret. See [Releasing and upgrading the client](docs/integrating-an-app.md#releasing-and-upgrading-the-client).
 
