@@ -3,14 +3,12 @@ import { env, exports } from "cloudflare:workers";
 import { createLocalJWKSet, type JWTPayload, jwtVerify } from "jose";
 import { expect } from "vitest";
 
-import { appSignInEnv } from "~/lib/app-sign-in-env.server";
-
 import { appCallback, type AppSignInLink, appSignInLink, continueToApp, FAKE_APP } from "./app-sign-in";
 import { TEST_ORIGIN, TestBrowser } from "./browser";
 import { signIn } from "./sign-in";
 
 /** The fake app's client secret, as vitest.config.ts gives it to the Worker. */
-export const FAKE_APP_SECRET = appSignInEnv.FAKE_APP_CLIENT_SECRET ?? "";
+export const FAKE_APP_SECRET: string = env.FAKE_APP_CLIENT_SECRET || "";
 
 /**
  * Signs `user` in, in a new browser, and continues to the fake app, as far as the app's callback. Returns the code it was sent, the link

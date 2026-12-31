@@ -60,6 +60,8 @@ describe("which callbacks each environment accepts", () => {
     ],
     ["preview", "the fake app", "fake-app", "http://localhost:8788/auth/callback"],
     ["development", "a production callback", "hiking", HIKING_PRODUCTION],
+    ["development", "port 0", "hiking", "http://localhost:0/auth/callback"],
+    ["development", "a port with a leading zero", "hiking", "http://localhost:05173/auth/callback"],
     ["development", "a port that doesn't exist", "hiking", "http://localhost:99999/auth/callback"],
   ])("%s refuses %s", async (environment, _, clientId, callback) => {
     Object.assign(workerEnv, { APP_ENVIRONMENT: environment });
@@ -101,6 +103,8 @@ describe("which post-logout return addresses each environment accepts", () => {
     ["preview", "another app's preview", "hiking", "https://pr-42-dailies.questionable-focus.workers.dev/"],
     ["preview", "a lookalike host", "hiking", "https://pr-42-hiking.questionable-focus.workers.dev.attacker.example/"],
     ["development", "a production home page", "hiking", HIKING_HOME],
+    ["development", "port 0", "hiking", "http://localhost:0/"],
+    ["development", "a port with a leading zero", "hiking", "http://localhost:05173/"],
   ])("%s refuses %s", async (environment, _, clientId, returnTo) => {
     Object.assign(workerEnv, { APP_ENVIRONMENT: environment });
 

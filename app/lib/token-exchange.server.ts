@@ -3,12 +3,13 @@ import { env } from "cloudflare:workers";
 import type { RegisteredApp } from "~/apps";
 
 import { refreshAppSession, revokeAppSessionStartedBy, startAppSession } from "./app-sessions.server";
+import { mayUseApp } from "./app-sign-ins.server";
 import { issueAppTokens, issuerOf, TOKEN_LIFETIME_SECONDS } from "./app-tokens.server";
 import { isSupportedScope } from "./authorize-request.server";
 import { oauthErrorResponse } from "./oauth-errors.server";
 import { liveSession, type SignedInSession } from "./sessions.server";
 import { jwtSigner } from "./signing-keys.server";
-import { base64Url, sha256Hex, tokensMatch } from "./tokens.server";
+import { sha256Base64Url, sha256Hex, tokensMatch } from "./tokens.server";
 
 /** RFC 7636: 43 to 128 unreserved characters. */
 const CODE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
@@ -24,8 +25,15 @@ interface Grant {
  * /token (PLAN 1.2 step 6), for an authenticated app's server: redeems an authorization code, or refreshes its app
  * session with a refresh token. Either way it returns an ID token, an access token for /userinfo and a refresh token.
  */
-export async function respondToTokenRequest(request: Request, form: FormData, app: RegisteredApp): Promise<Response> {
+export async function respondToTokenRequest(
+  request: Request,
+  form: URLSearchParams,
+  app: RegisteredApp,
+): Promise<Response> {
   const grantType = form.get("grant_type");
+  if (!grantType) {
+    return oauthErrorResponse("invalid_request", "grant_type is required");
+  }
   if (grantType !== "authorization_code" && grantType !== "refresh_token") {
     return oauthErrorResponse("unsupported_grant_type", "Only authorization_code and refresh_token are supported");
   }
@@ -58,7 +66,10 @@ export async function respondToTokenRequest(request: Request, form: FormData, ap
  * Redeems an authorization code: takes it once, checks it was issued to this app for this callback with this PKCE
  * verifier in an auth session that's still live, and starts an app session in that auth session.
  */
-async function exchangeAuthorizationCode(form: FormData, app: RegisteredApp): Promise<Grant | { refusal: Response }> {
+async function exchangeAuthorizationCode(
+  form: URLSearchParams,
+  app: RegisteredApp,
+): Promise<Grant | { refusal: Response }> {
   const codeRequest = checkCodeRequest(form);
   if ("refusal" in codeRequest) return codeRequest;
   const redeemed = await redeemCode(codeRequest.code, app);
@@ -67,17 +78,20 @@ async function exchangeAuthorizationCode(form: FormData, app: RegisteredApp): Pr
   }
   const session = await liveSession(redeemed.sessionId, redeemed.accountId);
   if (!session) return { refusal: invalidGrant("The person has signed out since this code was issued") };
+  if (!(await mayUseApp(app, session.accountId))) {
+    return { refusal: invalidGrant("This account no longer has access to this app") };
+  }
   return { session, nonce: redeemed.nonce, refreshToken: await startAppSession(app, session, codeRequest.code) };
 }
 
 /** Refreshes the app session the refresh token was issued in, which checks again that the person may stay signed in. */
-async function refresh(form: FormData, app: RegisteredApp): Promise<Grant | { refusal: Response }> {
+async function refresh(form: URLSearchParams, app: RegisteredApp): Promise<Grant | { refusal: Response }> {
   const refreshToken = form.get("refresh_token");
-  if (typeof refreshToken !== "string") {
+  if (!refreshToken) {
     return { refusal: oauthErrorResponse("invalid_request", "refresh_token is required") };
   }
   const scope = form.get("scope");
-  if (scope !== null && (typeof scope !== "string" || !isSupportedScope(scope))) {
+  if (scope !== null && !isSupportedScope(scope)) {
     return { refusal: oauthErrorResponse("invalid_scope", "scope must include openid, and may add email and profile") };
   }
   const refreshed = await refreshAppSession(refreshToken, app);
@@ -97,11 +111,11 @@ interface CodeRequest {
   codeVerifier: string;
 }
 
-function checkCodeRequest(form: FormData): CodeRequest | { refusal: Response } {
+function checkCodeRequest(form: URLSearchParams): CodeRequest | { refusal: Response } {
   const code = form.get("code");
   const redirectUri = form.get("redirect_uri");
   const codeVerifier = form.get("code_verifier");
-  if (typeof code !== "string" || typeof redirectUri !== "string" || typeof codeVerifier !== "string") {
+  if (!code || !redirectUri || !codeVerifier) {
     return { refusal: oauthErrorResponse("invalid_request", "code, redirect_uri and code_verifier are required") };
   }
   if (!CODE_VERIFIER_PATTERN.test(codeVerifier)) {
@@ -138,6 +152,5 @@ async function redeemCode(code: string, app: RegisteredApp): Promise<RedeemedCod
 /** Whether the code went to this app, for this exact callback, with the challenge this verifier makes (S256). */
 async function codeWasIssuedFor(redeemed: RedeemedCode, app: RegisteredApp, request: CodeRequest): Promise<boolean> {
   if (redeemed.appId !== app.id || redeemed.redirectUri !== request.redirectUri) return false;
-  const challenge = base64Url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(request.codeVerifier)));
-  return tokensMatch(redeemed.codeChallenge, challenge);
+  return tokensMatch(redeemed.codeChallenge, await sha256Base64Url(request.codeVerifier));
 }

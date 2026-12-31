@@ -52,17 +52,21 @@ export async function issueAppTokens(
 }
 
 /**
- * The account and auth session an access token was issued for, if it's one of ours (signature, `typ`, issuer,
+ * The account, auth session and app an access token was issued for, if it's one of ours (signature, `typ`, issuer,
  * audience) and hasn't expired.
  */
 export async function accessTokenSubject(
   signer: JwtSigner,
   accessToken: string,
   issuer: string,
-): Promise<{ accountId: string; sessionId: string } | null> {
+): Promise<{ accountId: string; sessionId: string; clientId: string } | null> {
   const claims = await signer.verify(accessToken, "at+jwt");
   if (!claims || claims.iss !== issuer || claims.aud !== issuer) return null;
-  const { sub, sid, exp } = claims;
-  if (typeof exp !== "number" || exp <= Date.now() / 1000) return null;
-  return typeof sub === "string" && typeof sid === "string" ? { accountId: sub, sessionId: sid } : null;
+  const { sub, sid, client_id: clientId, iat, exp } = claims;
+  if (typeof iat !== "number" || !Number.isFinite(iat)) return null;
+  if (typeof exp !== "number" || !Number.isFinite(exp) || exp <= Date.now() / 1000) return null;
+  if (typeof sub !== "string" || !sub || typeof sid !== "string" || !sid || typeof clientId !== "string" || !clientId) {
+    return null;
+  }
+  return { accountId: sub, sessionId: sid, clientId };
 }

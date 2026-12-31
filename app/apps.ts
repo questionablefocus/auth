@@ -42,16 +42,22 @@ export interface RegisteredUrls {
  */
 export type ClientSecretName = Extract<keyof Env, `${string}_CLIENT_SECRET`>;
 
-/** Any port on localhost, for an app running locally (development and tests only). */
-const LOCAL_CALLBACK = /^http:\/\/localhost:\d{1,5}\/auth\/callback$/;
-const LOCAL_HOME = /^http:\/\/localhost:\d{1,5}\/$/;
+/** Any non-zero port on localhost (no leading zeros), for an app running locally (development and tests only). */
+const LOCAL_CALLBACK = /^http:\/\/localhost:[1-9]\d{0,4}\/auth\/callback$/;
+const LOCAL_HOME = /^http:\/\/localhost:[1-9]\d{0,4}\/$/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 /**
  * An app's PR previews, `https://pr-<number>-<worker>.questionable-focus.workers.dev` (as hiking's are). Pinned to the
  * whole host: `*.workers.dev` alone is shared by every Cloudflare account.
  */
 function previewUrl(workerName: string, path: "/auth/callback" | "/"): RegExp {
-  return new RegExp(`^https://pr-\\d{1,6}-${workerName}\\.questionable-focus\\.workers\\.dev${path}$`);
+  return new RegExp(
+    `^https://pr-\\d{1,6}-${escapeRegExp(workerName)}\\.questionable-focus\\.workers\\.dev${escapeRegExp(path)}$`,
+  );
 }
 
 const APPS: RegisteredApp[] = [

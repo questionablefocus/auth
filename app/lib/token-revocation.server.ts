@@ -8,9 +8,9 @@ import { oauthErrorResponse } from "./oauth-errors.server";
  * (`signOutOfAppWith`). An empty 200 for any token, so it says nothing about tokens it doesn't know: made-up ones,
  * another app's, and access tokens, which aren't stored and expire within 5 minutes anyway.
  */
-export async function respondToRevocationRequest(form: FormData, app: RegisteredApp): Promise<Response> {
+export async function respondToRevocationRequest(form: URLSearchParams, app: RegisteredApp): Promise<Response> {
   const token = form.get("token");
-  if (typeof token !== "string") return oauthErrorResponse("invalid_request", "token is required");
+  if (!token) return oauthErrorResponse("invalid_request", "token is required");
   await signOutOfAppWith(token, app.id);
   return new Response(null, { status: 200 });
 }
