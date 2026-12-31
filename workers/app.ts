@@ -7,11 +7,13 @@ const handleRequest = createRequestHandler(() => import("virtual:react-router/se
 /**
  * On every response the Worker gives (static assets are served before it). No page may be framed, so the "Continue
  * to …" page can't be clickjacked. Responses default to `Cache-Control: no-store` unless a route sets its own (public
- * `.well-known/*` metadata).
+ * `.well-known/*` metadata). Referrers stay on this origin: other sites never see a URL carrying a code or state, while
+ * our own form posts keep a real `Origin` header, which React Router's action CSRF check needs (`no-referrer` would
+ * send `Origin: null` and abort every action).
  */
 const SECURITY_HEADERS = {
   "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
-  "Referrer-Policy": "no-referrer",
+  "Referrer-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
 };
 

@@ -410,7 +410,7 @@ describe("signing keys", () => {
     const jwks = await response.json<{ keys: object[] }>();
 
     expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
-    expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(response.headers.get("Referrer-Policy")).toBe("same-origin");
     expect(response.headers.get("Strict-Transport-Security")).toBe("max-age=63072000; includeSubDomains");
     expect(httpResponse.headers.get("Strict-Transport-Security")).toBeNull();
     expect(jwks.keys).toEqual([

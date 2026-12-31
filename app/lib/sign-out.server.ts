@@ -2,7 +2,7 @@ import { env, waitUntil } from "cloudflare:workers";
 
 import { clearedHostCookie, CSRF_COOKIE } from "./cookies.server";
 import { clearedSessionCookie, revokeSessionInCookie } from "./sessions.server";
-import { bytesFromBase64Url } from "./tokens.server";
+import { jsonFromBase64Url } from "./tokens.server";
 import { createWorkOSClient } from "./workos.server";
 
 /**
@@ -40,16 +40,14 @@ export function describeError(error: unknown): { name: string; status?: unknown;
 
 /** The WorkOS session ID (`sid`) in the access token WorkOS just gave us over TLS, so no signature check is needed. */
 export function workosSessionIdFrom(accessToken: string): string | null {
-  try {
-    const parts = accessToken.split(".");
-    if (parts.length !== 3 || !parts[1]) return null;
-    const payload = bytesFromBase64Url(parts[1]);
-    if (!payload) return null;
-    const claims: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(payload));
-    return typeof claims === "object" && claims !== null && "sid" in claims && typeof claims.sid === "string"
-      ? claims.sid
-      : null;
-  } catch {
-    return null;
-  }
+  const parts = accessToken.split(".");
+  if (parts.length !== 3 || !parts[1]) return null;
+  const claims = jsonFromBase64Url(parts[1]);
+  return typeof claims === "object" &&
+    claims !== null &&
+    !Array.isArray(claims) &&
+    "sid" in claims &&
+    typeof claims.sid === "string"
+    ? claims.sid
+    : null;
 }
