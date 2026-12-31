@@ -5,7 +5,7 @@ How a Questionable Focus app (React Router v8 on Workers, like hiking and dailie
 The steps:
 
 1. [Register the app](#1-register-the-app) here, in `app/apps.ts`.
-2. [Configure it](#2-configure-it): sign-in off until go-live, a local secret for local runs, then the client secret on both Workers.
+2. [Configure it](#2-configure-it): the auth service's origin, and a client secret set on both Workers first.
 3. [Install the client](#3-install-the-client) from GitHub Packages.
 4. [Add four routes](#4-add-four-routes): `/auth/sign-in`, `/auth/callback`, `/auth/sign-out` and `/auth/sign-out-of-all-apps`.
 5. [Read the session](#5-read-the-session) in loaders.
@@ -20,81 +20,67 @@ Add the app to `APPS` in `app/apps.ts`, in a PR to this repo. Hiking and dailies
 - `name`: what our pages call it ("Continue to Dailies as …").
 - `callbacks` per environment: production is the exact `https://<app>/auth/callback`; previews a pattern pinned to the app's own preview hosts (`previewUrl("<worker>", "/auth/callback")`); development `LOCAL_CALLBACK` (any localhost port).
 - `postLogoutRedirects` per environment, the same way: the app's home page, `/`. That's where "Sign out of all apps" comes back to.
-- `clientSecretName`: `<APP>_CLIENT_SECRET`, added to `ClientSecretName`.
+- `clientSecretName`: `<APP>_CLIENT_SECRET`, added to `ClientSecretName`. List it in this repo's `secrets.required` too, and empty in `.dev.vars.example`, and merge only once the secret is set on this Worker ([set the secret](#set-the-secret)): a required secret that isn't set fails the deploy.
 
 The auth service never redirects anywhere that isn't registered exactly, so a callback path other than `/auth/callback` needs registering too (and `callbackPath` in the client).
 
 ## 2. Configure it
 
-The app needs two settings: the auth service's origin, `AUTH_ISSUER`, which isn't secret and goes in `vars` in its `wrangler.jsonc`, and its client secret, `<APP>_CLIENT_SECRET`, a Worker secret set on **both** Workers under the same name. Sign-in is off (`authClient()` returns null, in step 3) wherever either is missing.
-
-### Until go-live
-
-Sign-in stays off in production until go-live (below), but local runs and tests need it on. Two wrangler rules shape how, for an app with a `secrets` block in `wrangler.jsonc` (hiking and dailies have one, for `secrets.required`):
-
-- The client secret can't go in `secrets.required` yet: a deploy fails while a required secret isn't set on the Worker.
-- Wrangler reads from `.dev.vars` only the names the config declares, as a var or a required secret. So an undeclared `<APP>_CLIENT_SECRET` in `.dev.vars` is ignored.
-
-So declare an empty `AUTH_ISSUER` and a local-only secret, `LOCAL_<APP>_CLIENT_SECRET`, as empty vars, at the top level and in `previews`:
+The app needs two settings: the auth service's origin, `AUTH_ISSUER`, which isn't secret and goes in `vars` in its `wrangler.jsonc`, and its client secret, `<APP>_CLIENT_SECRET`, a Worker secret set on **both** Workers under the same name. Sign-in is off (`authClient()` returns null, in step 3) wherever either is empty or missing. A live app's `wrangler.jsonc` has, as dailies' does:
 
 ```jsonc
-"vars": {
-  // The shared sign-in's origin (app/lib/auth.server.ts). Empty, so signing in is off, until go-live.
-  "AUTH_ISSUER": "",
-  // Local runs' client secret, set only in .dev.vars and only used with a localhost AUTH_ISSUER. Declared because
-  // wrangler reads only declared names from .dev.vars. Always empty here.
-  "LOCAL_DAILIES_CLIENT_SECRET": "",
-},
-"previews": { "vars": { "AUTH_ISSUER": "", "LOCAL_DAILIES_CLIENT_SECRET": "" } },
+// The shared sign-in's origin (app/lib/auth.server.ts). Empty on previews, so they can't sign in.
+"vars": { "AUTH_ISSUER": "https://auth.questionablefocus.com" },
+"previews": { "vars": { "AUTH_ISSUER": "" } },
+// The client secret shared with the auth service. A deploy fails while a required secret isn't set on the Worker.
+"secrets": { "required": ["DAILIES_CLIENT_SECRET"] },
 ```
 
-and set both in `.dev.vars` (and `.dev.vars.example`), pointing at the fake issuer or a local auth service ([local development](#local-development)):
+Set the secret first, so it can be required from the first PR, and keep production's `AUTH_ISSUER` empty too until the app goes live. Generate types with `wrangler types --strict-vars=false`, as dailies' `typegen` script does: without the flag, `AUTH_ISSUER` is typed as its literal value in `wrangler.jsonc` (`""` before going live, which narrows `authClient()`'s issuer to `never`), not as the `string` that local runs and tests set.
+
+### Set the secret
+
+Make the secret and set it on both Workers, on production only (never on a preview, see [previews](#previews)). Do it before merging anything that requires it, here or in the app: a required secret that isn't set fails the deploy. Generate it where it's used, never paste it into chat, an issue or a PR, and don't keep a copy:
 
 ```sh
-AUTH_ISSUER=http://localhost:4181
-LOCAL_DAILIES_CLIENT_SECRET=dailies-secret-for-local-runs-only-0123456789
+secret=$(openssl rand -hex 32)
+(cd ~/questionable-focus/auth && printf %s "$secret" | pnpm exec wrangler secret put DAILIES_CLIENT_SECRET)
+(cd ~/questionable-focus/dailies && printf %s "$secret" | pnpm exec wrangler secret put DAILIES_CLIENT_SECRET)
+unset secret
 ```
 
-The client's setup (step 3) uses the Worker secret when it's set, and otherwise the local one, but only with a `localhost` issuer, so a stray value can never sign anyone in anywhere else. Declare `DAILIES_CLIENT_SECRET?: string` in the app's own `Env` declarations until go-live, since `wrangler types` doesn't know it yet. An app without a `secrets` block needs no local var: `.dev.vars` can set `<APP>_CLIENT_SECRET` itself.
+To rotate the secret, run this again: sign-ins and refreshes fail between the two `secret put`s, and the app's cookies are encrypted with a key derived from it (unless you give the client a separate `sessionSecret`), so everyone is signed out of the app once. Signing back in is silent while they're signed in to the auth service.
 
-### Go-live
+### Going live
 
-Once the auth service's production is live:
+1. In an app PR, set production's `AUTH_ISSUER` to `https://auth.questionablefocus.com`. Previews stay empty.
+2. On production: sign in from a page, come back to it, sign out, and sign out of all apps.
 
-1. Make the secret and set it on both Workers, production only (previews get none). Generate it where it's used, never paste it into chat, an issue or a PR, and don't keep a copy:
+### Apps with a local-only secret
 
-   ```sh
-   secret=$(openssl rand -hex 32)
-   (cd ~/questionable-focus/auth && printf %s "$secret" | pnpm exec wrangler secret put DAILIES_CLIENT_SECRET)
-   (cd ~/questionable-focus/dailies && printf %s "$secret" | pnpm exec wrangler secret put DAILIES_CLIENT_SECRET)
-   unset secret
-   ```
-
-2. In an app PR: set production's `AUTH_ISSUER` to `https://auth.questionablefocus.com` (previews stay empty), add `DAILIES_CLIENT_SECRET` to `secrets.required`, and drop the hand-written `Env` declaration (`wrangler types` now declares it). `LOCAL_DAILIES_CLIENT_SECRET` can go too, from the vars, `.dev.vars` and the code: `.dev.vars` sets `DAILIES_CLIENT_SECRET` instead, which wrangler now reads.
-3. Merge only after step 1: a required secret that isn't set fails the deploy.
-4. On production: sign in from a page, come back to it, sign out, and sign out of all apps.
-
-To rotate the secret, run step 1 again: sign-ins and refreshes fail between the two `secret put`s, and the app's cookies are encrypted with a key derived from it (unless you give the client a separate `sessionSecret`), so everyone is signed out of the app once. Signing back in is silent while they're signed in to the auth service.
+Hiking and dailies merged their sign-in before their secrets were set, so they couldn't require them yet, and wrangler ignores undeclared names in `.dev.vars`. Instead, each declared an empty `LOCAL_<APP>_CLIENT_SECRET` var, set only in `.dev.vars` and used only with a `localhost` issuer. Going live, they required the secret, dropped the local var and its hand-written `Env` declaration, and renamed it in `.dev.vars.example` to `<APP>_CLIENT_SECRET`. Such an app must tell everyone with a checkout to rename it in their own `.dev.vars` too, in the PR and its README: a `.dev.vars` still naming `LOCAL_<APP>_CLIENT_SECRET` turns local sign-in off, with only wrangler's "Missing required secrets" warning to show for it. A new app doesn't need any of this: set the secret first.
 
 ## 3. Install the client
 
-The client is published to GitHub Packages' npm registry, as `@questionablefocus/auth-client`. The package is private (see [who can install it](#who-can-install-it)), so installing it needs a GitHub token with `read:packages` that can read it. (Even a public package would need one: GitHub Packages doesn't serve npm packages anonymously.) Everything else still comes from npm. Without `NODE_AUTH_TOKEN`, pnpm commands warn that they can't fill it in, and carry on.
+The client is published to GitHub Packages' npm registry, as `@questionablefocus/auth-client`. The package is private (see [who can install it](#who-can-install-it)), so installing it needs a GitHub token with `read:packages` that can read it. (Even a public package would need one: GitHub Packages doesn't serve npm packages anonymously.) Everything else still comes from npm.
 
 **`.npmrc`**, committed at the app's root, sends the `@questionablefocus` scope to GitHub Packages and reads the token from the environment (never commit a token):
 
 ```ini
 @questionablefocus:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN:-no-token}
 ```
+
+Without `NODE_AUTH_TOKEN`, the token is the placeholder `no-token`: pnpm runs quietly, and installing the client fails with a 401 from GitHub Packages. With a bare `${NODE_AUTH_TOKEN}`, as hiking and dailies have it, pnpm (10.12) warns on every command and ignores the whole `.npmrc`, so an install asks the public npm registry for the client instead. The default must be non-empty (`${NODE_AUTH_TOKEN:-}` still warns). npm itself doesn't understand it and sends it as the token, so `npm` and the commands pnpm hands to it (`pnpm view`) get a 401 even with the variable set. It hasn't been tried with Dependabot: an app that switches runs the Dependabot check below again.
 
 **Locally**, use your GitHub CLI login, once it has the `read:packages` scope (you need access to this repo):
 
 ```sh
 gh auth refresh -s read:packages   # once
-NODE_AUTH_TOKEN=$(gh auth token) pnpm add @questionablefocus/auth-client@^0.2.0
+NODE_AUTH_TOKEN=$(gh auth token) pnpm add @questionablefocus/auth-client@^0.3.0
 ```
 
-which adds `"@questionablefocus/auth-client": "^0.2.0"` to `dependencies`. Pass the token the same way to every install, `NODE_AUTH_TOKEN=$(gh auth token) pnpm install`, rather than exporting it, so each install uses `gh`'s current token: an exported copy goes stale when `gh` replaces its token, and one exported before `gh auth refresh -s read:packages` can't read packages. The package is plain ESM JavaScript and `.d.ts` files, with one dependency, [`oauth4webapi`](https://github.com/panva/oauth4webapi), from npm. No install scripts run, so `onlyBuiltDependencies` needs nothing new. It works in the Worker build, `tsc -b` and Vitest in workerd, and in Node (for Playwright).
+which adds `"@questionablefocus/auth-client": "^0.3.0"` to `dependencies`. Pass the token the same way to every install, `NODE_AUTH_TOKEN=$(gh auth token) pnpm install`, rather than exporting it, so each install uses `gh`'s current token: an exported copy goes stale when `gh` replaces its token, and one exported before `gh auth refresh -s read:packages` can't read packages. The package is plain ESM JavaScript and `.d.ts` files, with one dependency, [`oauth4webapi`](https://github.com/panva/oauth4webapi), from npm. No install scripts run, so `onlyBuiltDependencies` needs nothing new. It works in the Worker build, `tsc -b` and Vitest in workerd, and in Node (for Playwright).
 
 **In CI**, every job that installs needs `packages: read`, and its install step needs the workflow's token:
 
@@ -140,7 +126,7 @@ Then the user saves a **Dependabot** secret named `PACKAGES_READ_TOKEN` in the a
 | `@questionablefocus/auth-client/errors` | `SignInError` and its `SignInProblem` | No |
 | `@questionablefocus/auth-client/testing`, `/testing/node` | The fake issuer, for tests ([testing the app](#testing-the-app)) | Yes (only tests load them) |
 
-A Worker evaluates its static imports in every new isolate. So an app whose sign-in may be off (before go-live, on previews) loads the full client with `import()`, only once it knows sign-in is on, and takes everything else from the light entries. `import type { … }` from the main entry costs nothing at run time, so `Session`, `AuthClient` and the other types can come from there.
+A Worker evaluates its static imports in every new isolate. So an app whose sign-in may be off (on previews, local runs without a secret, or before it goes live) loads the full client with `import()`, only once it knows sign-in is on, and takes everything else from the light entries. `import type { … }` from the main entry costs nothing at run time, so `Session`, `AuthClient` and the other types can come from there.
 
 Make one client per isolate, from the Worker's env, loading it only where sign-in is on:
 
@@ -148,13 +134,6 @@ Make one client per isolate, from the Worker's env, loading it only where sign-i
 // app/lib/auth.server.ts
 import type { AuthClient } from "@questionablefocus/auth-client";
 import { env } from "cloudflare:workers";
-
-/** The Worker secret, or on local runs (a localhost issuer only) the one in .dev.vars. */
-function clientSecretFor(issuer: string): string | undefined {
-  if (env.DAILIES_CLIENT_SECRET) return env.DAILIES_CLIENT_SECRET;
-  const isLocal = URL.parse(issuer)?.hostname === "localhost";
-  return (isLocal && env.LOCAL_DAILIES_CLIENT_SECRET) || undefined;
-}
 
 async function createdClient(issuer: string, clientSecret: string): Promise<AuthClient | null> {
   try {
@@ -169,10 +148,10 @@ async function createdClient(issuer: string, clientSecret: string): Promise<Auth
 
 let auth: Promise<AuthClient | null> | undefined;
 
-/** The app's auth client, or null where sign-in is off (before go-live, on previews, or set up wrongly). */
+/** The app's auth client, or null where sign-in is off (on previews, local runs without a secret, or set up wrongly). */
 export async function authClient(): Promise<AuthClient | null> {
   const issuer = env.AUTH_ISSUER;
-  const clientSecret = issuer ? clientSecretFor(issuer) : undefined;
+  const clientSecret = env.DAILIES_CLIENT_SECRET;
   if (!issuer || !clientSecret) return null;
   auth ??= createdClient(issuer, clientSecret);
   return auth;
@@ -186,7 +165,7 @@ export async function requireAuthClient(): Promise<AuthClient> {
 }
 ```
 
-`createAuthClient` throws if a setting is wrong (an issuer that isn't `https` outside `localhost`, a secret under 32 characters), so the app turns sign-in off and logs why. After go-live, or in an app without a `secrets` block, `clientSecretFor` is just `env.DAILIES_CLIENT_SECRET`.
+`createAuthClient` throws if a setting is wrong (an issuer that isn't `https` outside `localhost`, a secret under 32 characters), so the app turns sign-in off and logs why.
 
 The options:
 
@@ -418,7 +397,7 @@ cloudflareTest(async ({ inject }) => ({
 
 A test then plays the browser: it requests `/auth/sign-in` from the Worker, follows the redirect to the fake issuer with `fetch(location, { redirect: "manual" })` (adding `login_hint` to choose who signs in), and requests the callback it's sent back to with the sign-in cookie. The callback URL comes from the request's origin, so register the origin the tests use (`https://dailies.test` above). To test "Sign out of all apps", POST to the app's `/auth/sign-out-of-all-apps`, and fetch the fake issuer's `/sign-out` it redirects to with the `fake_issuer_session` cookie the fake set at `/authorize`.
 
-**Playwright.** Run it as one of the `webServer`s, from a small script, and point the app at it (`AUTH_ISSUER=http://localhost:4181` in the `.dev.vars` the test server reads):
+**Playwright.** Run it as one of the `webServer`s, from a small script, and point the app at it: `.dev.vars.example` sets `AUTH_ISSUER=http://localhost:4181` and the test secret as `DAILIES_CLIENT_SECRET`.
 
 ```ts
 // e2e/fake-issuer.ts, started with `node e2e/fake-issuer.ts`; webServer url: http://localhost:4181/.well-known/jwks.json
@@ -429,6 +408,14 @@ await startFakeIssuer({
   apps: [{ clientId: "dailies", clientSecret: "<the test secret>", redirectUris: ["http://localhost:4180/auth/callback"] }],
 });
 ```
+
+Serve the app as production does, with `vite preview`, but with the example's settings. A build gets only the required secrets from `.dev.vars` ([local development](#local-development)), so have the server command copy `.dev.vars.example` into the build, as this repo's `playwright.config.ts` does:
+
+```ts
+command: "pnpm build && cp .dev.vars.example build/server/.dev.vars && pnpm exec vite preview --port 4180 --strictPort",
+```
+
+The tests then sign in through the fake whatever a developer's own `.dev.vars` says, and the build stays a production build. Hiking copies `.dev.vars.example` to `.dev.vars` only where there's none, and then `.dev.vars` into the build, so a `.dev.vars` with sign-in off fails its sign-in tests. Dailies puts the fake's issuer and secret in the build's vars from a `vite.config.ts` hook, and takes the secret out of `secrets.required` for that build, since a required secret from `.dev.vars` would win over the var. A build like that must never be deployed, so dailies checks every build before deploying it (`scripts/check-production-build.ts`).
 
 To sign in as someone else in one test, add `login_hint` to the app's redirect to the fake. (Routing the fake's `/authorize` itself doesn't work: Playwright only routes the first URL of a redirect chain, and `/authorize` is reached through the app's redirect.)
 
@@ -443,16 +430,28 @@ await page.route("http://localhost:4180/auth/sign-in*", async (route) => {
 
 ## Local development
 
-`.dev.vars` sets `AUTH_ISSUER` and the client secret: `LOCAL_<APP>_CLIENT_SECRET` until go-live, in an app with a `secrets` block, and `<APP>_CLIENT_SECRET` after ([step 2](#2-configure-it)). The quickest way is the fake issuer: run the Playwright script above with the dev server's callback (`http://localhost:5173/auth/callback`) and set `AUTH_ISSUER` to it. To work against the real sign-in pages, run the auth service locally with the WorkOS emulator (the auth Worker's `.dev.vars` then needs the same secret):
+`.dev.vars` sets `AUTH_ISSUER` and `<APP>_CLIENT_SECRET`. Set both: without `AUTH_ISSUER`, a live app's local runs get production's, which won't send anyone back to `localhost`. To run with sign-in off, leave the secret empty, `<APP>_CLIENT_SECRET=`, rather than out: wrangler warns when a required secret is missing from `.dev.vars`.
+
+With a `secrets` block in `wrangler.jsonc`, wrangler (4.177) reads from `.dev.vars` only the names the config declares, as vars or required secrets, ignoring any other silently, and a value there wins over the var. `pnpm dev` reads `.dev.vars` as it is. `vite build` writes the build its own `build/server/.dev.vars`, with only the required secrets, and `vite preview` reads that one, so `AUTH_ISSUER` from `.dev.vars` never reaches it: a preview build would run with production's issuer and your local secret. Copy `.dev.vars` into the build in the app's `preview` script, as this repo and hiking do:
+
+```json
+"scripts": {
+  "preview": "pnpm build && (test ! -f .dev.vars || cp .dev.vars build/server/.dev.vars) && vite preview"
+}
+```
+
+The quickest issuer is the fake one: run the Playwright script above with the dev server's callback (`http://localhost:5173/auth/callback`) and set `AUTH_ISSUER` to it. To work against the real sign-in pages, run the auth service locally with the WorkOS emulator (the auth Worker's `.dev.vars` then needs the same secret):
 
 1. In this repo: `cp .dev.vars.example .dev.vars`, set `DAILIES_CLIENT_SECRET` (empty there) to any value of 32 or more characters, then `pnpm db:migrate:local`, `pnpm dev:workos` in one terminal and `pnpm dev` (port 5173) in another.
-2. In the app: `AUTH_ISSUER=http://localhost:5173` and the same secret, as `LOCAL_DAILIES_CLIENT_SECRET` until go-live, in `.dev.vars`, then `pnpm dev`.
+2. In the app: `AUTH_ISSUER=http://localhost:5173` and the same secret as `DAILIES_CLIENT_SECRET` in `.dev.vars`, then `pnpm dev`.
 
 The development registry accepts the app's callback on any localhost port. The client allows an `http://localhost` issuer, and only that: anywhere else it must be `https`. `__Host-` cookies need a secure context, which Chrome and Firefox count `http://localhost` as; Safari doesn't, so sign in locally with Chrome or Firefox.
 
 ## Previews
 
-App previews can't sign in yet: PLAN Q6's preview auth deployment, which would accept callbacks pinned to each app's preview hosts, isn't set up. Until it is, leave `AUTH_ISSUER` and the client secret unset on previews, so `authClient()` returns null: show sign-in as unavailable there, and everything else as for a signed-out person. Don't point a preview at the fake issuer: anyone who found it could sign in as anyone.
+App previews can't sign in yet: PLAN Q6's preview auth deployment, which would accept callbacks pinned to each app's preview hosts, isn't set up. Until it is, set `AUTH_ISSUER` to `""` in `previews.vars`, so `authClient()` returns null: show sign-in as unavailable there, and everything else as for a signed-out person.
+
+The empty issuer is what keeps them out, because a preview can have secrets nobody gave it. In wrangler 4.177, a new preview starts from the Worker's Preview base config, secrets included (unless it's uploaded with `--ignore-base-config`), and each upload to a preview keeps the `secret_text` bindings of its latest deployment. Never put a client secret on a preview or in the base config, and keep a Worker test that runs with a client secret and no issuer and finds sign-in off, as dailies' `test/without-sign-in/` does. Don't point a preview at the fake issuer either: anyone who found it could sign in as anyone.
 
 ## Releasing and upgrading the client
 
@@ -462,14 +461,14 @@ The client is released by publishing it to GitHub Packages, which `.github/workf
 2. After merging, the coordinator tags the merge commit with that version and pushes the tag:
 
    ```sh
-   git fetch origin && git tag client-v0.2.0 origin/main && git push origin client-v0.2.0
+   git fetch origin && git tag client-v0.3.0 origin/main && git push origin client-v0.3.0
    ```
 
 3. The workflow checks the tag names the version in `package.json` and is on `main`, builds the client, runs the typecheck and the Worker tests (the client's own included), and publishes it with the workflow's token.
 
 A version is published once: the registry refuses one it already has, so pushing a tag again fails the workflow. Fix a bad release with a new version, never by moving a tag.
 
-An app upgrades with `pnpm add @questionablefocus/auth-client@^0.2.0` (before 1.0, `^0.1.0` doesn't reach `0.2.0`), or gets patches from `pnpm update` or Dependabot. The client's own dependency, `oauth4webapi`, is a caret range, so apps get its fixes from their own lockfile updates.
+An app upgrades with `pnpm add @questionablefocus/auth-client@^0.3.0` (before 1.0, `^0.2.0` doesn't reach `0.3.0`), or gets patches from `pnpm update` or Dependabot. The client's own dependency, `oauth4webapi`, is a caret range, so apps get its fixes from their own lockfile updates.
 
 ### Who can install it
 
