@@ -1,5 +1,5 @@
 import { SignInProblem } from "~/components/sign-in-problem";
-import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
+import { requireWithinRateLimit } from "~/lib/rate-limits.server";
 import { finishWorkOSSignIn, respondToSignInStep } from "~/lib/workos-sign-in.server";
 
 import type { Route } from "./+types/callback.workos";
@@ -11,7 +11,7 @@ export function meta({ loaderData }: Route.MetaArgs): Route.MetaDescriptors {
 
 /** Where WorkOS sends the person back. Signs them in and shows their account, or explains what went wrong. */
 export async function loader({ request }: Route.LoaderArgs) {
-  await requireWithinSignInRateLimit(request, "callback");
+  await requireWithinRateLimit(request, "callback");
   return respondToSignInStep(await finishWorkOSSignIn(request));
 }
 

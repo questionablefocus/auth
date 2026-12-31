@@ -4,7 +4,7 @@ import { AccountSummary } from "~/components/account-summary";
 import { CARD, InvalidLinkPage, PRIMARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
-import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
+import { requireWithinRateLimit } from "~/lib/rate-limits.server";
 import { type SignedInAccount, signedInAccount } from "~/lib/sessions.server";
 import { type BackToApp, checkSignOutRequest } from "~/lib/sign-out-request.server";
 import { signOutThisBrowser } from "~/lib/sign-out.server";
@@ -34,7 +34,7 @@ export async function loader({ request }: Route.LoaderArgs) {
  * (or the account page). The account page's sign-out posts here too.
  */
 export async function action({ request }: Route.ActionArgs) {
-  await requireWithinSignInRateLimit(request, "sign-out");
+  await requireWithinRateLimit(request, "sign-out");
   await requireCsrfForm(request);
   const signOut = checkSignOutRequest(new URL(request.url).searchParams);
   if (signOut.outcome === "invalid") return invalidLinkPage();

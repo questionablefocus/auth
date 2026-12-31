@@ -9,6 +9,7 @@ const AUTHORIZE_PARAMETERS = [
   "client_id",
   "redirect_uri",
   "response_type",
+  "response_mode",
   "scope",
   "state",
   "nonce",
@@ -46,7 +47,12 @@ export type AuthorizeRequestCheck =
   | { outcome: "invalid-link" }
   | { outcome: "error"; redirectTo: string };
 
-type OAuthError = "invalid_request" | "unsupported_response_type" | "invalid_scope";
+type OAuthError =
+  | "invalid_request"
+  | "unsupported_response_type"
+  | "invalid_scope"
+  | "request_not_supported"
+  | "request_uri_not_supported";
 
 export function checkAuthorizeRequest(search: URLSearchParams): AuthorizeRequestCheck {
   const environment = appEnvironmentFrom(env.APP_ENVIRONMENT);
@@ -64,8 +70,15 @@ export function checkAuthorizeRequest(search: URLSearchParams): AuthorizeRequest
     redirectTo: oauthErrorRedirect(redirectUri, error, description, validState),
   });
 
+  if (search.has("request")) return refuse("request_not_supported", "The request parameter isn't supported");
+  if (search.has("request_uri"))
+    return refuse("request_uri_not_supported", "The request_uri parameter isn't supported");
   if (!parameters.response_type) return refuse("invalid_request", "response_type is required");
   if (parameters.response_type !== "code") return refuse("unsupported_response_type", "Only `code` is supported");
+  if (parameters.response_mode !== undefined && parameters.response_mode !== "query") {
+    return refuse("invalid_request", "Only response_mode=query is supported");
+  }
+  if (search.has("prompt")) return refuse("invalid_request", "The prompt parameter isn't supported");
   if (parameters.code_challenge_method !== "S256" || !codeChallenge || !CODE_CHALLENGE_PATTERN.test(codeChallenge)) {
     return refuse("invalid_request", "PKCE is required, with code_challenge_method=S256");
   }

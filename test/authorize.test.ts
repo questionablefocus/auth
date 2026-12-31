@@ -41,6 +41,10 @@ describe("an app's sign-in link", () => {
   it.each([
     ["asks for something other than a code", { response_type: "token" }, "unsupported_response_type"],
     ["leaves out response_type", { response_type: null }, "invalid_request"],
+    ["asks for an unsupported response_mode", { response_mode: "fragment" }, "invalid_request"],
+    ["sends an unsupported prompt", { prompt: "none" }, "invalid_request"],
+    ["sends a request object", { request: "eyJhbGciOiJub25lIn0.." }, "request_not_supported"],
+    ["sends a request_uri", { request_uri: "https://example.com/req.jwt" }, "request_uri_not_supported"],
     ["has no PKCE challenge", { code_challenge: null }, "invalid_request"],
     ["uses plain PKCE", { code_challenge_method: "plain" }, "invalid_request"],
     ["asks for scopes we don't offer", { scope: "openid admin" }, "invalid_scope"],
@@ -54,6 +58,16 @@ describe("an app's sign-in link", () => {
     expect(returned.get("error")).toBe(error);
     expect(returned.get("state")).toBe(link.state);
     expect(returned.has("code")).toBe(false);
+  });
+
+  it("accepts response_mode=query", async () => {
+    const link = await appSignInLink({ response_mode: "query" });
+
+    const response = await new TestBrowser().get(link.url);
+    const location = requireRedirect(response);
+
+    expect(location).toMatch(/^\/sign-in\?/);
+    expect(new URL(location, "https://auth.test").searchParams.get("response_mode")).toBe("query");
   });
 
   it("goes back to the app with an OAuth error, and no state, when it has no state", async () => {
@@ -209,7 +223,7 @@ describe("an invite-only app", () => {
 });
 
 describe("rate limiting", () => {
-  it("refuses an IP address's 61st request to /authorize in a minute", async () => {
+  it("refuses an IP address's 61st request to /authorize in a minute with Retry-After", async () => {
     const browser = new TestBrowser();
     const { url } = await appSignInLink();
     const allowed = await Promise.all(Array.from({ length: 60 }, async () => (await browser.get(url)).status));
@@ -218,17 +232,29 @@ describe("rate limiting", () => {
 
     expect(new Set(allowed)).toEqual(new Set([302]));
     expect(refused.status).toBe(429);
+    expect(refused.headers.get("Retry-After")).toBe("60");
     expect((await new TestBrowser().get(url)).status).toBe(302);
   });
 
-  it("counts an IPv6 /64 network as one sender, since its owner can rotate through all of it", async () => {
-    const browser = new TestBrowser("2001:db8:1:2:3:4:5:6");
+  it("counts an IPv6 /64 network as one sender across case, leading zeros and zone suffixes", async () => {
+    const browser = new TestBrowser("2001:0DB8:0001:0002:3:4:5:6%eth0");
     const { url } = await appSignInLink();
     await Promise.all(Array.from({ length: 60 }, async () => browser.get(url)));
 
     const sameNetwork = await new TestBrowser("2001:db8:1:2::9").get(url);
 
     expect(sameNetwork.status).toBe(429);
+  });
+
+  it("normalizes dotted and hex IPv4-mapped IPv6 addresses to the same IPv4 sender", async () => {
+    const browser = new TestBrowser("192.0.2.50");
+    const { url } = await appSignInLink();
+    await Promise.all(Array.from({ length: 60 }, async () => browser.get(url)));
+
+    const dottedMapped = await new TestBrowser("::ffff:192.0.2.50").get(url);
+    const hexMapped = await new TestBrowser("::ffff:c000:0232").get(url);
+
+    expect([dottedMapped.status, hexMapped.status]).toEqual([429, 429]);
   });
 });
 

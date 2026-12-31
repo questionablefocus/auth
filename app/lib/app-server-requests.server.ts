@@ -2,15 +2,14 @@ import { env } from "cloudflare:workers";
 
 import { appEnvironmentFrom, findApp, type RegisteredApp } from "~/apps";
 
-import { appSignInEnv } from "./app-sign-in-env.server";
 import { oauthErrorResponse } from "./oauth-errors.server";
-import { isWithinSignInRateLimit } from "./rate-limits.server";
+import { isWithinRateLimit, RATE_LIMITED_HEADERS, type RateLimitedEndpoint } from "./rate-limits.server";
 import { tokensMatch } from "./tokens.server";
 
 /** How an app's server authenticates to /token and /revoke, as discovery advertises. */
 export const CLIENT_AUTHENTICATION_METHODS = ["client_secret_basic", "client_secret_post"];
 
-type AppServerEndpoint = "token" | "revoke";
+type AppServerEndpoint = Extract<RateLimitedEndpoint, "token" | "revoke">;
 
 /**
  * Answers a request from an app's server to /token or /revoke: a POST, within the rate limit, whose body is a form
@@ -19,11 +18,16 @@ type AppServerEndpoint = "token" | "revoke";
 export async function respondToAppServer(
   request: Request,
   endpoint: AppServerEndpoint,
-  respond: (form: FormData, app: RegisteredApp) => Promise<Response>,
+  respond: (form: URLSearchParams, app: RegisteredApp) => Promise<Response>,
 ): Promise<Response> {
   if (request.method !== "POST") return methodNotAllowed();
-  if (!(await isWithinSignInRateLimit(request, endpoint))) {
-    return oauthErrorResponse("invalid_request", "Too many requests from here just now. Try again in a minute.", 429);
+  if (!(await isWithinRateLimit(request, endpoint))) {
+    return oauthErrorResponse(
+      "invalid_request",
+      "Too many requests from here just now. Try again in a minute.",
+      429,
+      RATE_LIMITED_HEADERS,
+    );
   }
   const form = await singleValuedForm(request);
   if (!form) {
@@ -37,10 +41,11 @@ export function methodNotAllowed(): Response {
   return oauthErrorResponse("invalid_request", "Use POST", 405, { Allow: "POST" });
 }
 
-async function singleValuedForm(request: Request): Promise<FormData | null> {
-  if (!request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")) return null;
+async function singleValuedForm(request: Request): Promise<URLSearchParams | null> {
+  const mediaType = request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+  if (mediaType !== "application/x-www-form-urlencoded") return null;
   try {
-    const form = await request.formData();
+    const form = new URLSearchParams(await request.text());
     const names = [...form.keys()];
     return new Set(names).size === names.length ? form : null;
   } catch {
@@ -55,7 +60,7 @@ async function singleValuedForm(request: Request): Promise<FormData | null> {
  */
 async function authenticateClient(
   request: Request,
-  form: FormData,
+  form: URLSearchParams,
 ): Promise<{ app: RegisteredApp } | { refusal: Response }> {
   const credentials = clientCredentialsOf(request, form);
   if (credentials.outcome === "conflicting") {
@@ -65,7 +70,7 @@ async function authenticateClient(
     credentials.outcome === "found" ? findApp(credentials.clientId, appEnvironmentFrom(env.APP_ENVIRONMENT)) : null;
   if (credentials.outcome === "missing" || !app)
     return { refusal: oauthErrorResponse("invalid_client", "Unknown client", 401) };
-  const expectedSecret = appSignInEnv[app.clientSecretName];
+  const expectedSecret = env[app.clientSecretName];
   if (!expectedSecret) {
     console.error(`${app.clientSecretName} isn't set, so ${app.id} can't sign in`);
     return { refusal: oauthErrorResponse("server_error", `${app.name} can't sign in yet`, 503) };
@@ -81,22 +86,25 @@ type ClientCredentials =
   | { outcome: "missing" }
   | { outcome: "conflicting" };
 
-function clientCredentialsOf(request: Request, form: FormData): ClientCredentials {
-  const basic = basicCredentialsOf(request.headers.get("Authorization"));
+function clientCredentialsOf(request: Request, form: URLSearchParams): ClientCredentials {
+  const authHeader = request.headers.get("Authorization");
   const clientId = form.get("client_id");
   const clientSecret = form.get("client_secret");
-  if (basic) {
-    const namesAnotherClient = clientId !== null && clientId !== basic.clientId;
-    return clientSecret !== null || namesAnotherClient ? { outcome: "conflicting" } : { outcome: "found", ...basic };
+  if (authHeader !== null) {
+    if (clientSecret !== null) return { outcome: "conflicting" };
+    const basic = basicCredentialsOf(authHeader);
+    if (!basic) return { outcome: "missing" };
+    if (clientId !== null && clientId !== basic.clientId) return { outcome: "conflicting" };
+    return { outcome: "found", ...basic };
   }
-  return typeof clientId === "string" && typeof clientSecret === "string"
+  return clientId !== null && clientSecret !== null
     ? { outcome: "found", clientId, clientSecret }
     : { outcome: "missing" };
 }
 
 /** RFC 6749 2.3.1: the client ID and secret, each form-urlencoded, as HTTP Basic credentials. */
-function basicCredentialsOf(authorization: string | null): { clientId: string; clientSecret: string } | null {
-  const encoded = authorization?.match(/^Basic ([A-Za-z0-9+/=]+)$/i)?.[1];
+function basicCredentialsOf(authorization: string): { clientId: string; clientSecret: string } | null {
+  const encoded = authorization.match(/^Basic +([A-Za-z0-9+/=]+)$/i)?.[1];
   if (!encoded) return null;
   try {
     const [id, ...secret] = atob(encoded).split(":");

@@ -11,7 +11,7 @@ import {
   urlAfterSignIn,
 } from "~/lib/authorize-request.server";
 import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
-import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
+import { requireWithinRateLimit } from "~/lib/rate-limits.server";
 import { signedInAccount } from "~/lib/sessions.server";
 import { isSignInProvider, SIGN_IN_PROVIDER_NAMES, type SignInProvider } from "~/lib/sign-in-providers";
 import { respondToSignInStep, startWorkOSSignIn } from "~/lib/workos-sign-in.server";
@@ -31,7 +31,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 
 /** Sends the person to the provider they chose, through WorkOS, or explains why sign-in isn't available. */
 export async function action({ request }: Route.ActionArgs) {
-  await requireWithinSignInRateLimit(request, "sign-in");
+  await requireWithinRateLimit(request, "sign-in");
   const form = await requireCsrfForm(request);
   const provider = form.get("provider");
   if (!isSignInProvider(provider)) throw data("That isn't a provider we sign in with.", { status: 400 });
