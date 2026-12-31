@@ -35,14 +35,20 @@ export function base64UrlJson(value: unknown): string {
 }
 
 /** The JSON value base64url UTF-8 text stands for, or undefined if it isn't valid base64url, UTF-8 or JSON. */
-export function jsonFromBase64Url(text: string): unknown {
+/** The JSON object a base64url segment (a JWT's header or claims) holds, or null if it holds anything else. */
+export function jsonObjectFromBase64Url(text: string): Record<string, unknown> | null {
   const bytes = bytesFromBase64Url(text);
-  if (!bytes) return undefined;
+  if (!bytes) return null;
   try {
-    return JSON.parse(textDecoder.decode(bytes));
+    const value: unknown = JSON.parse(textDecoder.decode(bytes));
+    return isJsonObject(value) ? value : null;
   } catch {
-    return undefined;
+    return null;
   }
+}
+
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function isWellFormedToken(value: string | undefined): value is string {

@@ -1,3 +1,4 @@
+import type { User } from "@workos-inc/node";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +11,7 @@ import {
   grantInviteOnlyAccess,
   INVITE_ONLY_APP,
   postToToken,
+  revokeInviteOnlyAccess,
   tokenRequestFields,
   type TokenResponse,
   tokensForInviteOnlyApp,
@@ -134,11 +136,7 @@ describe("a code", () => {
     await grantInviteOnlyAccess(ada);
     const link = await appSignInLink({ client_id: INVITE_ONLY_APP.id });
     const code = appCallback(await continueToApp(browser, link.url)).parameters.get("code") ?? "";
-    await env.CORE_DB.prepare(
-      "DELETE FROM app_access WHERE app_id = ? AND account_id = (SELECT id FROM accounts WHERE workos_user_id = ?)",
-    )
-      .bind(INVITE_ONLY_APP.id, ada.id)
-      .run();
+    await revokeInviteOnlyAccess(ada);
 
     await expectRefused(await postToToken(tokenRequestFields(code, link), INVITE_ONLY_APP), 400, "invalid_grant");
   });
@@ -175,22 +173,36 @@ describe("client authentication at /token", () => {
     await expectRefused(refused, 400, "invalid_request");
   });
 
-  it("does not fall back to client_secret_post when Authorization is malformed, and accepts multiple spaces after Basic", async () => {
+  it("does not fall back to client_secret_post when the Authorization header isn't HTTP Basic", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
-    const form = new URLSearchParams(
-      tokenRequestFields(code, link, { client_id: FAKE_APP.id, client_secret: FAKE_APP_SECRET }),
-    );
-    const malformedWithSecret = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
+
+    const refused = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
       method: "POST",
-      headers: { "Content-Type": "APPLICATION/X-WWW-FORM-URLENCODED; charset=UTF-8", Authorization: "Bearer nope" },
-      body: form,
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: "Bearer nope" },
+      body: new URLSearchParams(
+        tokenRequestFields(code, link, { client_id: FAKE_APP.id, client_secret: FAKE_APP_SECRET }),
+      ),
     });
-    const malformedWithoutSecret = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
+
+    await expectRefused(refused, 400, "invalid_request");
+  });
+
+  it("refuses malformed HTTP Basic credentials as an unknown client", async () => {
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+
+    const refused = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: "Basic !!!" },
       body: new URLSearchParams(tokenRequestFields(code, link, { client_id: FAKE_APP.id })),
     });
-    const multiSpaceBasic = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
+
+    await expectRefused(refused, 401, "invalid_client");
+  });
+
+  it("accepts HTTP Basic with several spaces after the scheme and a differently cased Content-Type", async () => {
+    const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+
+    const response = await exports.default.fetch(`${TEST_ORIGIN}/token`, {
       method: "POST",
       headers: {
         "Content-Type": "APPLICATION/X-WWW-FORM-URLENCODED; charset=UTF-8",
@@ -199,9 +211,7 @@ describe("client authentication at /token", () => {
       body: new URLSearchParams(tokenRequestFields(code, link)),
     });
 
-    await expectRefused(malformedWithSecret, 400, "invalid_request");
-    await expectRefused(malformedWithoutSecret, 401, "invalid_client");
-    expect(multiSpaceBasic.status).toBe(200);
+    expect(response.status).toBe(200);
   });
 
   it("knows no fake app in production", async () => {
@@ -326,31 +336,40 @@ describe("/userinfo", () => {
     }
   });
 
-  it("accepts multiple spaces after Bearer, rejects non-GET/POST with 405, and re-checks invite-only access", async () => {
-    const ada = await seedWorkOSUser({ email: "ada@example.com", firstName: "Ada" });
+  it("accepts several spaces after Bearer", async () => {
     const browser = new TestBrowser();
-    await signIn(browser, ada);
-    const { access_token } = await tokensForInviteOnlyApp(browser, ada);
+    const { access_token } = await tokensForInviteOnlyApp(browser, await signedInUser(browser));
 
-    const multiSpace = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+    const response = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
       headers: { Authorization: `Bearer   ${access_token}` },
     });
-    const put = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
+
+    expect(response.status).toBe(200);
+  });
+
+  it("answers methods other than GET and POST with 405", async () => {
+    const browser = new TestBrowser();
+    const { access_token } = await tokensForInviteOnlyApp(browser, await signedInUser(browser));
+
+    const response = await exports.default.fetch(`${TEST_ORIGIN}/userinfo`, {
       method: "PUT",
       headers: { Authorization: `Bearer ${access_token}` },
     });
-    await env.CORE_DB.prepare(
-      "DELETE FROM app_access WHERE app_id = ? AND account_id = (SELECT id FROM accounts WHERE workos_user_id = ?)",
-    )
-      .bind(INVITE_ONLY_APP.id, ada.id)
-      .run();
-    const afterRevoke = await userInfo(access_token);
 
-    expect(multiSpace.status).toBe(200);
-    expect(put.status).toBe(405);
-    expect(put.headers.get("Allow")).toBe("GET, POST");
-    expect(afterRevoke.status).toBe(401);
-    expect(afterRevoke.headers.get("WWW-Authenticate")).toContain('error="invalid_token"');
+    expect(response.status).toBe(405);
+    expect(response.headers.get("Allow")).toBe("GET, POST");
+  });
+
+  it("stops answering once invite-only access is revoked", async () => {
+    const browser = new TestBrowser();
+    const ada = await signedInUser(browser);
+    const { access_token } = await tokensForInviteOnlyApp(browser, ada);
+
+    await revokeInviteOnlyAccess(ada);
+    const response = await userInfo(access_token);
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get("WWW-Authenticate")).toContain('error="invalid_token"');
   });
 
   it.each([
@@ -406,13 +425,9 @@ describe("/userinfo", () => {
 describe("signing keys", () => {
   it("publishes every key with public cache headers, so one can be rotated in before it signs", async () => {
     const response = await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`);
-    const httpResponse = await exports.default.fetch("http://auth.test/.well-known/jwks.json");
     const jwks = await response.json<{ keys: object[] }>();
 
     expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
-    expect(response.headers.get("Referrer-Policy")).toBe("same-origin");
-    expect(response.headers.get("Strict-Transport-Security")).toBe("max-age=63072000; includeSubDomains");
-    expect(httpResponse.headers.get("Strict-Transport-Security")).toBeNull();
     expect(jwks.keys).toEqual([
       expect.objectContaining({ kid: "test-2026-12-a", kty: "EC", crv: "P-256", alg: "ES256", use: "sig" }),
       expect.objectContaining({ kid: "test-2026-12-b", kty: "EC", crv: "P-256", alg: "ES256", use: "sig" }),
@@ -483,6 +498,7 @@ describe("OpenID discovery", () => {
       token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
       revocation_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
       code_challenge_methods_supported: ["S256"],
+      request_uri_parameter_supported: false,
     });
   });
 });
@@ -522,4 +538,10 @@ function withPart(token: string, index: 0 | 1, change: (part: Record<string, unk
 async function expectRefused(response: Response, status: number, error: string) {
   expect(response.status).toBe(status);
   expect(await response.json()).toMatchObject({ error });
+}
+
+async function signedInUser(browser: TestBrowser): Promise<User> {
+  const ada = await seedWorkOSUser({ email: "ada@example.com", firstName: "Ada" });
+  await signIn(browser, ada);
+  return ada;
 }

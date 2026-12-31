@@ -1,5 +1,5 @@
 import { oauthErrorResponse } from "~/lib/oauth-errors.server";
-import { isWithinSignInRateLimit, RATE_LIMIT_WINDOW_SECONDS } from "~/lib/rate-limits.server";
+import { isWithinRateLimit, RATE_LIMITED_HEADERS } from "~/lib/rate-limits.server";
 import { respondWithUserInfo } from "~/lib/userinfo.server";
 
 import type { Route } from "./+types/userinfo";
@@ -17,11 +17,8 @@ export function action({ request }: Route.ActionArgs) {
 }
 
 async function userInfoWithinRateLimit(request: Request): Promise<Response> {
-  if (!(await isWithinSignInRateLimit(request, "userinfo"))) {
-    return Response.json(
-      { error: "too_many_requests" },
-      { status: 429, headers: { "Retry-After": String(RATE_LIMIT_WINDOW_SECONDS) } },
-    );
+  if (!(await isWithinRateLimit(request, "userinfo"))) {
+    return Response.json({ error: "too_many_requests" }, { status: 429, headers: RATE_LIMITED_HEADERS });
   }
   return respondWithUserInfo(request);
 }

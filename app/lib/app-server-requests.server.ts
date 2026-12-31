@@ -3,13 +3,13 @@ import { env } from "cloudflare:workers";
 import { appEnvironmentFrom, findApp, type RegisteredApp } from "~/apps";
 
 import { oauthErrorResponse } from "./oauth-errors.server";
-import { isWithinSignInRateLimit, RATE_LIMIT_WINDOW_SECONDS } from "./rate-limits.server";
+import { isWithinRateLimit, RATE_LIMITED_HEADERS, type RateLimitedEndpoint } from "./rate-limits.server";
 import { tokensMatch } from "./tokens.server";
 
 /** How an app's server authenticates to /token and /revoke, as discovery advertises. */
 export const CLIENT_AUTHENTICATION_METHODS = ["client_secret_basic", "client_secret_post"];
 
-type AppServerEndpoint = "token" | "revoke";
+type AppServerEndpoint = Extract<RateLimitedEndpoint, "token" | "revoke">;
 
 /**
  * Answers a request from an app's server to /token or /revoke: a POST, within the rate limit, whose body is a form
@@ -21,10 +21,13 @@ export async function respondToAppServer(
   respond: (form: URLSearchParams, app: RegisteredApp) => Promise<Response>,
 ): Promise<Response> {
   if (request.method !== "POST") return methodNotAllowed();
-  if (!(await isWithinSignInRateLimit(request, endpoint))) {
-    return oauthErrorResponse("invalid_request", "Too many requests from here just now. Try again in a minute.", 429, {
-      "Retry-After": String(RATE_LIMIT_WINDOW_SECONDS),
-    });
+  if (!(await isWithinRateLimit(request, endpoint))) {
+    return oauthErrorResponse(
+      "invalid_request",
+      "Too many requests from here just now. Try again in a minute.",
+      429,
+      RATE_LIMITED_HEADERS,
+    );
   }
   const form = await singleValuedForm(request);
   if (!form) {

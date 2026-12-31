@@ -27,6 +27,7 @@ export function loader({ request }: Route.LoaderArgs) {
       token_endpoint_auth_methods_supported: CLIENT_AUTHENTICATION_METHODS,
       revocation_endpoint_auth_methods_supported: CLIENT_AUTHENTICATION_METHODS,
       code_challenge_methods_supported: ["S256"],
+      request_uri_parameter_supported: false,
     },
     { headers: { "Cache-Control": "public, max-age=300" } },
   );

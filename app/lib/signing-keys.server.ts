@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 
 import { appEnvironmentFrom, type AppEnvironment } from "~/apps";
 
-import { base64Url, base64UrlJson, bytesFromBase64Url, jsonFromBase64Url, sha256Hex } from "./tokens.server";
+import { base64Url, base64UrlJson, bytesFromBase64Url, isJsonObject, jsonObjectFromBase64Url } from "./tokens.server";
 
 export const SIGNING_ALGORITHM = "ES256";
 const ES256_SIGNATURE_BYTES = 64;
@@ -46,12 +46,11 @@ const EXAMPLE_PUBLIC_COORDINATES = new Set([
 ]);
 
 /** Keys anyone can read in this public repo (`.dev.vars.example`, `vitest.config.ts`): development only. */
-function isExampleKey(kid: string, x: unknown, y: unknown): boolean {
-  if (kid === "local-development" || kid.startsWith("test-")) return true;
-  return typeof x === "string" && typeof y === "string" && EXAMPLE_PUBLIC_COORDINATES.has(`${x}:${y}`);
+function isExampleKey({ kid, x, y }: PublishedKey): boolean {
+  return kid === "local-development" || kid.startsWith("test-") || EXAMPLE_PUBLIC_COORDINATES.has(`${x}:${y}`);
 }
 
-let loaded: { digest: string; signer: Promise<JwtSigner | null> } | undefined;
+let loaded: { source: string; signer: Promise<JwtSigner | null> } | undefined;
 
 /**
  * The signer for `ID_TOKEN_SIGNING_KEYS`: a JWK Set of private P-256 keys, each with a unique `kid`. The first signs;
@@ -62,14 +61,8 @@ let loaded: { digest: string; signer: Promise<JwtSigner | null> } | undefined;
 export async function jwtSigner(): Promise<JwtSigner | null> {
   const secret = env.ID_TOKEN_SIGNING_KEYS || "";
   const environment = appEnvironmentFrom(env.APP_ENVIRONMENT);
-  const digest = await sha256Hex(`${environment}:${secret}`);
-  if (loaded?.digest !== digest) {
-    const signer = signerFrom(secret, environment).catch((error) => {
-      if (loaded?.digest === digest) loaded = undefined;
-      throw error;
-    });
-    loaded = { digest, signer };
-  }
+  const source = `${environment}:${secret}`;
+  if (loaded?.source !== source) loaded = { source, signer: signerFrom(secret, environment) };
   return loaded.signer;
 }
 
@@ -104,13 +97,11 @@ async function signingKeysFrom(secret: string, environment: AppEnvironment): Pro
     if (!isJsonObject(jwk)) return "a key isn't an object";
     const kid = jwk.kid;
     if (typeof kid !== "string" || !kid) return "a key has no kid";
-    if (environment !== "development" && isExampleKey(kid, jwk.x, jwk.y)) {
-      return `${kid} is an example key from the repo`;
-    }
     if (imported.some((key) => key.published.kid === kid)) return `two keys are ${kid}`;
     // oxlint-disable-next-line no-await-in-loop -- a handful of keys, imported once per isolate
     const key = await importSigningKey(jwk, kid);
     if (!key) return `${kid} isn't a private P-256 key`;
+    if (environment !== "development" && isExampleKey(key.published)) return `${kid} is an example key from the repo`;
     imported.push(key);
   }
   return imported;
@@ -170,13 +161,4 @@ async function verifiedClaims(
     return null;
   }
   return jsonObjectFromBase64Url(encodedClaims);
-}
-
-function jsonObjectFromBase64Url(text: string): Record<string, unknown> | null {
-  const value = jsonFromBase64Url(text);
-  return isJsonObject(value) ? value : null;
-}
-
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

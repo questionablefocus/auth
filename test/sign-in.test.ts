@@ -184,7 +184,7 @@ describe("forms", () => {
 });
 
 describe("every response", () => {
-  it("forbids framing and is never cached", async () => {
+  it("forbids framing, keeps referrers on this site, insists on HTTPS and is never cached", async () => {
     const signedIn = new TestBrowser();
     await signIn(signedIn, await seedWorkOSUser({ email: "ada@example.com" }));
     const responses = [
@@ -197,6 +197,8 @@ describe("every response", () => {
 
     for (const response of responses) {
       expect(response.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+      expect(response.headers.get("Referrer-Policy")).toBe("same-origin");
+      expect(response.headers.get("Strict-Transport-Security")).toBe("max-age=63072000; includeSubDomains");
       expect(response.headers.get("Cache-Control")).toBe("no-store");
     }
   });

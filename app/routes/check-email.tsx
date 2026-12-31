@@ -6,7 +6,7 @@ import { SignInProblem } from "~/components/sign-in-problem";
 import { readCookie, SIGN_IN_COOKIE } from "~/lib/cookies.server";
 import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
 import { clearedSignInCookie } from "~/lib/pending-sign-ins.server";
-import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
+import { requireWithinRateLimit } from "~/lib/rate-limits.server";
 import { SIGN_IN_PROVIDER_NAMES } from "~/lib/sign-in-providers";
 import { finishSignInWithEmailCode, respondToSignInStep, signInAwaitingEmailCode } from "~/lib/workos-sign-in.server";
 
@@ -28,7 +28,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 
 /** Finishes the sign-in with the emailed code, or asks again when the code is wrong or couldn't be checked. */
 export async function action({ request }: Route.ActionArgs) {
-  await requireWithinSignInRateLimit(request, "check-email");
+  await requireWithinRateLimit(request, "check-email");
   const form = await requireCsrfForm(request);
   const raw = form.get("code");
   const code = typeof raw === "string" ? raw.trim() : "";

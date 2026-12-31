@@ -128,6 +128,15 @@ export async function grantInviteOnlyAccess(user: User): Promise<void> {
     .run();
 }
 
+/** Takes `user` off the invite-only fake app's list. */
+export async function revokeInviteOnlyAccess(user: User): Promise<void> {
+  await env.CORE_DB.prepare(
+    "DELETE FROM app_access WHERE app_id = ? AND account_id = (SELECT id FROM accounts WHERE workos_user_id = ?)",
+  )
+    .bind(INVITE_ONLY_APP.id, user.id)
+    .run();
+}
+
 /**
  * Lets `user` use the invite-only fake app, signs in to it from `browser` (already signed in as them) and redeems the
  * code as the app's server would. Returns its tokens.

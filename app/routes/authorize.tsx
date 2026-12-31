@@ -6,7 +6,7 @@ import { CsrfField } from "~/components/csrf-field";
 import { continueToApp, mayContinueSilently, mayUseApp } from "~/lib/app-sign-ins.server";
 import { type AuthorizeRequest, checkAuthorizeRequest, signInUrl } from "~/lib/authorize-request.server";
 import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
-import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
+import { requireWithinRateLimit } from "~/lib/rate-limits.server";
 import { type SignedInAccount, signedInSession } from "~/lib/sessions.server";
 import { signOutThisBrowser } from "~/lib/sign-out.server";
 
@@ -22,7 +22,7 @@ export function meta(): Route.MetaDescriptors {
  * since, they're asked "Continue to <app> as …?".
  */
 export async function loader({ request }: Route.LoaderArgs) {
-  if (request.method === "GET") await requireWithinSignInRateLimit(request, "authorize");
+  if (request.method === "GET") await requireWithinRateLimit(request, "authorize");
   const checked = checkedAppSignIn(request);
   if (checked.refusal) return checked.refusal;
   const { appSignIn } = checked;
@@ -42,7 +42,7 @@ export async function loader({ request }: Route.LoaderArgs) {
  * and starts signing in again.
  */
 export async function action({ request }: Route.ActionArgs) {
-  await requireWithinSignInRateLimit(request, "authorize");
+  await requireWithinRateLimit(request, "authorize");
   const form = await requireCsrfForm(request);
   const checked = checkedAppSignIn(request);
   if (checked.refusal) return checked.refusal;

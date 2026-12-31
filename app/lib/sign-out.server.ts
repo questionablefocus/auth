@@ -2,7 +2,7 @@ import { env, waitUntil } from "cloudflare:workers";
 
 import { clearedHostCookie, CSRF_COOKIE } from "./cookies.server";
 import { clearedSessionCookie, revokeSessionInCookie } from "./sessions.server";
-import { jsonFromBase64Url } from "./tokens.server";
+import { jsonObjectFromBase64Url } from "./tokens.server";
 import { createWorkOSClient } from "./workos.server";
 
 /**
@@ -42,12 +42,6 @@ export function describeError(error: unknown): { name: string; status?: unknown;
 export function workosSessionIdFrom(accessToken: string): string | null {
   const parts = accessToken.split(".");
   if (parts.length !== 3 || !parts[1]) return null;
-  const claims = jsonFromBase64Url(parts[1]);
-  return typeof claims === "object" &&
-    claims !== null &&
-    !Array.isArray(claims) &&
-    "sid" in claims &&
-    typeof claims.sid === "string"
-    ? claims.sid
-    : null;
+  const sid = jsonObjectFromBase64Url(parts[1])?.sid;
+  return typeof sid === "string" ? sid : null;
 }

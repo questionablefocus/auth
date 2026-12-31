@@ -9,7 +9,7 @@ import { DashboardAppLists } from "~/components/dashboard-apps";
 import { signOutOfAppFromDashboard } from "~/lib/app-sessions.server";
 import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
 import { type DashboardApps, dashboardApps } from "~/lib/dashboard.server";
-import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
+import { requireWithinRateLimit } from "~/lib/rate-limits.server";
 import { type SignedInAccount, signedInSession } from "~/lib/sessions.server";
 
 import type { Route } from "./+types/home";
@@ -36,7 +36,7 @@ export async function loader({ request }: Route.LoaderArgs) {
  * longer signed in here just sees the page again.
  */
 export async function action({ request }: Route.ActionArgs) {
-  await requireWithinSignInRateLimit(request, "sign-out");
+  await requireWithinRateLimit(request, "sign-out");
   const form = await requireCsrfForm(request);
   const session = await signedInSession(request);
   if (!session) return redirect("/");
