@@ -195,7 +195,7 @@ describe("the shared app client, signing in through the auth service", () => {
       const auth = fakeAppAuth();
       const { app, callback } = await callbackFor(auth, await seedPerson());
       const midSignIn = app.request("/");
-      app.accept(await auth.handleCallback(app.request(callback.href)));
+      app.accept((await auth.handleCallback(app.request(callback.href))).response);
       const signedIn = app.request("/");
       app.accept(await auth.signOut(app.request("/auth/sign-out", { method: "POST" })));
 
@@ -239,6 +239,48 @@ describe("the shared app client, signing in through the auth service", () => {
     expect(unchecked.session).toBeNull();
     expect(app.cookies.get(SESSION_COOKIE)).not.toBe(beforeTheCheck);
     expect(nextCheck.session?.name).toBe("Ada Lovelace");
+  });
+
+  describe("acting on the person as they sign in", () => {
+    it("hands the app the session the sign-in starts, the same one it reads afterwards", async () => {
+      const auth = fakeAppAuth();
+      const { app, callback } = await callbackFor(auth, await seedPerson());
+
+      const { session, response } = await auth.handleCallback(app.request(callback.href));
+      app.accept(response);
+
+      expect(session).toMatchObject({ email: expect.stringMatching(/^ada-.*@example\.com$/), name: "Ada Lovelace" });
+      expect((await auth.getSession(app.request("/"))).session).toEqual(session);
+    });
+
+    it("lets the app set its own cookies and send the person to another page on it, still signed in", async () => {
+      const auth = fakeAppAuth();
+      const { app, callback } = await callbackFor(auth, await seedPerson(), "/auth/sign-in?return_to=%2Fplans");
+
+      const { response } = await auth.handleCallback(app.request(callback.href));
+      response.headers.append("Set-Cookie", "__Host-fake-app_player=a-fresh-player; Path=/; HttpOnly; Secure");
+      response.headers.set("Location", "/welcome");
+      const backInTheApp = app.accept(response);
+
+      expect(requireRedirect(backInTheApp)).toBe("/welcome");
+      expect(app.cookies.get("__Host-fake-app_player")).toBe("a-fresh-player");
+      expect((await auth.getSession(app.request("/"))).session?.name).toBe("Ada Lovelace");
+    });
+
+    it("leaves the person signed out of the app when its work fails before it returns the response", async () => {
+      const auth = fakeAppAuth();
+      const { app, browser, callback } = await callbackFor(auth, await seedPerson());
+
+      const { response: neverReturned } = await auth.handleCallback(app.request(callback.href));
+      const afterTheFailure = (await auth.getSession(app.request("/"))).session;
+      const signInAgain = requireRedirect(app.accept(await auth.signIn(app.request("/auth/sign-in"))));
+      const toApp = await continueToApp(browser, signInAgain);
+      app.accept((await auth.handleCallback(app.request(requireRedirect(toApp)))).response);
+
+      expect(neverReturned.headers.getSetCookie()).not.toEqual([]);
+      expect(afterTheFailure).toBeNull();
+      expect((await auth.getSession(app.request("/"))).session?.name).toBe("Ada Lovelace");
+    });
   });
 
   describe("refuses a callback", () => {
@@ -291,7 +333,7 @@ async function callbackFor(auth: AuthClient, user: User, signInPath = "/auth/sig
 /** The whole sign-in to the fake app, from `signInPath` to the callback's redirect back into the app. */
 async function signedInToTheApp(auth: AuthClient, user: User, signInPath?: string) {
   const { app, browser, callback } = await callbackFor(auth, user, signInPath);
-  const backInTheApp = app.accept(await auth.handleCallback(app.request(callback.href)));
+  const backInTheApp = app.accept((await auth.handleCallback(app.request(callback.href))).response);
   return { app, browser, backInTheApp };
 }
 

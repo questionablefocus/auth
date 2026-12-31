@@ -155,7 +155,7 @@ describe("the testing kit's fake issuer, with the client", () => {
     );
     authorize.searchParams.set("login_hint", "lin@example.com");
     const toCallback = await fetch(authorize, { redirect: "manual" });
-    const backInTheApp = app.accept(await auth.handleCallback(app.request(requireRedirect(toCallback))));
+    const backInTheApp = app.accept((await auth.handleCallback(app.request(requireRedirect(toCallback)))).response);
     const { session } = await auth.getSession(app.request("/plans"));
 
     expect(requireRedirect(backInTheApp)).toBe("/plans");
@@ -194,7 +194,7 @@ class Person {
     const authorize = new URL(requireRedirect(this.app.accept(await auth.signIn(this.app.request(signInPath)))));
     if (this.loginHint) authorize.searchParams.set("login_hint", this.loginHint);
     const toCallback = await this.visitsTheIssuer(authorize.href);
-    return this.app.accept(await auth.handleCallback(this.app.request(requireRedirect(toCallback))));
+    return this.app.accept((await auth.handleCallback(this.app.request(requireRedirect(toCallback)))).response);
   }
 
   async visitsTheIssuer(url: string): Promise<Response> {
