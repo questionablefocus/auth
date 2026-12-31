@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { appCallback, appSignInLink, press } from "./support/app-sign-in";
 import { hiddenFieldValue, pageText, TEST_ORIGIN, TestBrowser } from "./support/browser";
 import { attributesOf } from "./support/html";
-import { requireRedirect } from "./support/sign-in";
+import { isSignedIn, requireRedirect, signOut } from "./support/sign-in";
 import { postRefresh, postToRevoke, tokensForFakeApp } from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
@@ -47,7 +47,7 @@ describe("after the person signs out of an app", () => {
     });
 
     expect(requireRedirect(notYou)).toBe(`/sign-in?${new URL(link.url, TEST_ORIGIN).searchParams}`);
-    expect(browser.cookie("__Host-qf_session")).toBeUndefined();
+    expect(await isSignedIn(browser)).toBe(false);
     expect((await postRefresh(tokens.refresh_token)).status).toBe(400);
   });
 });
@@ -56,10 +56,10 @@ describe("signing out of all apps", () => {
   it("from the account page ends the auth session and every app session from it", async () => {
     const { tokens, browser } = await tokensForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
 
-    const signOut = await browser.post("/sign-out", { csrf: await hiddenFieldValue(await browser.get("/"), "csrf") });
+    const signedOut = await signOut(browser);
 
-    expect(requireRedirect(signOut)).toBe("/");
-    expect(await pageText(await browser.get("/"))).toContain("Sign in");
+    expect(requireRedirect(signedOut)).toBe("/");
+    expect(await isSignedIn(browser)).toBe(false);
     // Revoked with the auth session, not only refused at the app's next refresh.
     const appSession = await env.CORE_DB.prepare("SELECT revoked_at AS revokedAt FROM app_sessions WHERE id = ?")
       .bind(tokens.refresh_token.split(".")[0])
@@ -116,7 +116,7 @@ describe("signing out of all apps", () => {
       expect(response.headers.get("Location")).toBeNull();
     }
     expect(await pageText(page)).toContain("This sign-out link isn't right");
-    expect(await pageText(await browser.get("/"))).toContain("Your account");
+    expect(await isSignedIn(browser)).toBe(true);
     expect((await postRefresh(tokens.refresh_token)).status).toBe(200);
   });
 

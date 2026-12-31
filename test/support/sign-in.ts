@@ -1,6 +1,6 @@
 import type { User } from "@workos-inc/node";
 
-import { hiddenFieldValue, TEST_ORIGIN, type TestBrowser } from "./browser";
+import { hiddenFieldValue, pageText, TEST_ORIGIN, type TestBrowser } from "./browser";
 
 const WORKOS_CALLBACK = `${TEST_ORIGIN}/callback/workos`;
 
@@ -38,6 +38,22 @@ export async function signInAtWorkOS(redirectToWorkOS: Response, user: User): Pr
 export async function signIn(browser: TestBrowser, user: User, provider: SignInProvider = "google") {
   const callbackUrl = await signInAtWorkOS(await pressContinueWith(browser, provider), user);
   return browser.get(callbackUrl);
+}
+
+/** Presses "Sign out of all apps" on the account page. Returns the service's response. */
+export async function signOut(browser: TestBrowser): Promise<Response> {
+  const csrf = await hiddenFieldValue(await browser.get("/"), "csrf");
+  return browser.post("/sign-out", { csrf });
+}
+
+/** Whether the account page shows the browser signed in. Throws if it shows neither the account nor "Sign in". */
+export async function isSignedIn(browser: TestBrowser): Promise<boolean> {
+  const accountPage = await browser.get("/");
+  if (accountPage.status !== 200) throw new Error(`The account page answered HTTP ${accountPage.status}`);
+  const text = await pageText(accountPage);
+  if (text.includes("Your account")) return true;
+  if (text.includes("Sign in")) return false;
+  throw new Error(`The account page shows neither the account nor "Sign in": ${text}`);
 }
 
 export function requireRedirect(response: Response): string {

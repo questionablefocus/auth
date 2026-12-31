@@ -1,5 +1,6 @@
-import { FAKE_APP_URL, newPersonAtTheProvider, signInAtTheProvider, signUpToTheFakeApp } from "./support/fake-app";
+import { FAKE_APP_URL, newPersonAtTheProvider, signUpToTheFakeApp } from "./support/fake-app";
 import { expect, test } from "./support/test";
+import { signInAtTheProvider } from "./support/workos-emulator";
 
 test("a new person signs up from an app, continues to it, and lands back on the page they started from", async ({
   page,

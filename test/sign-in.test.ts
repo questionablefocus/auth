@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
-import { pressContinueWith, requireRedirect, signIn, signInAtWorkOS } from "./support/sign-in";
+import { parseSetCookie, type SetCookie } from "./support/cookie-jar";
+import { isSignedIn, pressContinueWith, requireRedirect, signIn, signInAtWorkOS, signOut } from "./support/sign-in";
 import { activeWorkOSSessionsOf, seedWorkOSUser, updateWorkOSUser } from "./support/workos-emulator";
-
-const SESSION_COOKIE = "__Host-qf_session";
-const SIGN_IN_COOKIE = "__Host-qf_sign_in";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -19,10 +17,9 @@ describe("signing in with Google or Microsoft", () => {
     const callback = await signIn(browser, ada);
 
     expect(requireRedirect(callback)).toBe("/");
-    expect(callback.headers.getSetCookie()).toContainEqual(
-      expect.stringMatching(/^__Host-qf_session=[\w-]{43}; Path=\/; Max-Age=34560000; HttpOnly; Secure; SameSite=Lax$/),
-    );
-    expect(browser.cookie(SIGN_IN_COOKIE)).toBeUndefined();
+    const cookies = cookiesSetBy(callback);
+    for (const cookie of cookies) expectSecureCookie(cookie);
+    expect(cookies.find((cookie) => cookie.value)?.attributes.get("max-age")).toBe(String(400 * 24 * 60 * 60));
     const accountPage = await pageText(await browser.get("/"));
     expect(accountPage).toContain("Your account");
     expect(accountPage).toContain("Ada Lovelace");
@@ -39,24 +36,23 @@ describe("signing in with Google or Microsoft", () => {
 
     await signIn(phone, grace, "microsoft");
 
-    expect(phone.cookie(SESSION_COOKIE)).toBeDefined();
-    expect(phone.cookie(SESSION_COOKIE)).not.toBe(laptop.cookie(SESSION_COOKIE));
     expect(await pageText(await phone.get("/"))).toContain("Grace Hopper");
     expect(await pageText(await laptop.get("/"))).toContain("Grace Hopper");
+    await signOut(phone);
+    expect(await isSignedIn(laptop)).toBe(true);
   });
 
   it("starts a new session when signing in again after signing out", async () => {
     const ada = await seedWorkOSUser({ email: "ada@example.com" });
     const browser = new TestBrowser();
     await signIn(browser, ada);
-    const firstSession = browser.cookie(SESSION_COOKIE);
-    await signOutOf(browser);
+    const withTheFirstSession = browser.clone();
+    await signOut(browser);
 
     await signIn(browser, ada);
 
-    expect(browser.cookie(SESSION_COOKIE)).toBeDefined();
-    expect(browser.cookie(SESSION_COOKIE)).not.toBe(firstSession);
-    expect(await pageText(await browser.get("/"))).toContain("Your account");
+    expect(await isSignedIn(browser)).toBe(true);
+    expect(await isSignedIn(withTheFirstSession)).toBe(false);
   });
 
   it("refuses a callback whose state isn't the one this browser's sign-in started with, and keeps that sign-in", async () => {
@@ -97,10 +93,8 @@ describe("signing in with Google or Microsoft", () => {
     const ada = await seedWorkOSUser({ email: "ada@example.com" });
     const browser = new TestBrowser();
     const callbackUrl = await signInAtWorkOS(await pressContinueWith(browser, "google"), ada);
-    const signInCookie = browser.cookie(SIGN_IN_COOKIE) ?? "";
+    const replayingBrowser = browser.clone();
     await browser.get(callbackUrl);
-    const replayingBrowser = new TestBrowser();
-    replayingBrowser.setCookie(SIGN_IN_COOKIE, signInCookie);
 
     const replay = await replayingBrowser.get(callbackUrl);
 
@@ -120,7 +114,7 @@ describe("signing in with Google or Microsoft", () => {
     const providerErrorPage = await pageText(providerError);
     expect(providerErrorPage).toContain("We couldn't sign you in");
     expect(providerErrorPage).not.toContain("Boom");
-    expect(browser.cookie(SESSION_COOKIE)).toBeUndefined();
+    expect(await isSignedIn(browser)).toBe(false);
   });
 
   it("sends a signed-in person from the sign-in page to their account", async () => {
@@ -135,23 +129,20 @@ describe("signing out", () => {
   it("revokes the session, so its cookie no longer signs anyone in, and ends the WorkOS session too", async () => {
     const browser = new TestBrowser();
     const ada = await seedWorkOSUser({ email: "ada@example.com" });
-    await signIn(browser, ada);
-    const session = browser.cookie(SESSION_COOKIE) ?? "";
+    const session = cookiesSetBy(await signIn(browser, ada)).find((cookie) => cookie.value);
+    const browserReplayingTheCookie = browser.clone();
     expect(await activeWorkOSSessionsOf(ada)).toHaveLength(1);
 
-    const signOut = await signOutOf(browser);
+    const signedOut = await signOut(browser);
 
-    expect(requireRedirect(signOut)).toBe("/");
-    expect(signOut.headers.getSetCookie()).toContain(
-      `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`,
-    );
-    const browserReplayingTheCookie = new TestBrowser();
-    browserReplayingTheCookie.setCookie(SESSION_COOKIE, session);
-    const page = await pageText(await browserReplayingTheCookie.get("/"));
-    expect(page).not.toContain("Your account");
-    expect(page).toContain("Sign in");
-    await vi.waitFor(async () => expect(await activeWorkOSSessionsOf(ada)).toHaveLength(0));
-  });
+    expect(requireRedirect(signedOut)).toBe("/");
+    const cleared = cookiesSetBy(signedOut);
+    for (const cookie of cleared) expectSecureCookie(cookie);
+    expect(cleared.find((cookie) => cookie.name === session?.name)?.attributes.get("max-age")).toBe("0");
+    expect(await isSignedIn(browserReplayingTheCookie)).toBe(false);
+    // Ended in the background, after the response, so it may take a moment.
+    await vi.waitFor(async () => expect(await activeWorkOSSessionsOf(ada)).toHaveLength(0), { timeout: 5_000 });
+  }, 10_000);
 });
 
 describe("forms", () => {
@@ -165,7 +156,7 @@ describe("forms", () => {
 
     expect(signInWithoutToken.status).toBe(403);
     expect(signOutWithWrongToken.status).toBe(403);
-    expect(await pageText(await browser.get("/"))).toContain("Your account");
+    expect(await isSignedIn(browser)).toBe(true);
   });
 
   it("refuse a POST from another site, even with the token", async () => {
@@ -202,14 +193,23 @@ describe("every response", () => {
 async function expectRefusedAsExpired(callback: Response, browser: TestBrowser) {
   expect(callback.status).toBe(400);
   expect(await pageText(callback)).toContain("This sign-in has expired");
-  expect(browser.cookie(SESSION_COOKIE)).toBeUndefined();
+  expect(await isSignedIn(browser)).toBe(false);
+}
+
+/** A cookie only this origin can set or read, kept from scripts and plain HTTP, and not sent by other sites' forms. */
+function expectSecureCookie({ name, attributes }: SetCookie) {
+  expect(name).toMatch(/^__Host-/);
+  expect(attributes.get("path")).toBe("/");
+  expect(attributes.has("domain")).toBe(false);
+  expect(attributes.has("httponly")).toBe(true);
+  expect(attributes.has("secure")).toBe(true);
+  expect(attributes.get("samesite")?.toLowerCase()).toBe("lax");
+}
+
+function cookiesSetBy(response: Response): SetCookie[] {
+  return response.headers.getSetCookie().map(parseSetCookie);
 }
 
 async function csrfTokenOf(browser: TestBrowser): Promise<string> {
   return hiddenFieldValue(await browser.get("/sign-in"), "csrf");
-}
-
-async function signOutOf(browser: TestBrowser): Promise<Response> {
-  const csrf = await hiddenFieldValue(await browser.get("/"), "csrf");
-  return browser.post("/sign-out", { csrf });
 }

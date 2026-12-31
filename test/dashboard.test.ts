@@ -1,13 +1,13 @@
 import type { User } from "@workos-inc/node";
-import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { appSignInLink, continueToApp } from "./support/app-sign-in";
+import { grantInviteOnlyAccess, revokeInviteOnlyAccess } from "./support/app-access";
+import { appSignInLink, continueToApp, INVITE_ONLY_APP } from "./support/app-sign-in";
 import { pageText, TestBrowser } from "./support/browser";
 import { withWorkerSettings } from "./support/env";
 import { attributesOf, textsOf } from "./support/html";
 import { signIn } from "./support/sign-in";
-import { grantInviteOnlyAccess, postRefresh, tokensForFakeApp, type TokenResponse } from "./support/token";
+import { postRefresh, tokensForFakeApp, type TokenResponse } from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 const HOUR = 60 * 60 * 1000;
@@ -90,10 +90,10 @@ describe("the “Your apps” dashboard", () => {
     const browser = await signedInHere(ada);
     await grantInviteOnlyAccess(ada);
     const withAccess = await (await browser.get("/")).text();
-    await continueToApp(browser, (await appSignInLink({ client_id: "fake-invite-only-app" })).url);
+    await continueToApp(browser, (await appSignInLink({ client_id: INVITE_ONLY_APP.id })).url);
     const used = await (await browser.get("/")).text();
 
-    await withdrawInviteOnlyApp(ada);
+    await revokeInviteOnlyAccess(ada);
 
     expect(await appsListed(withAccess, "more-apps")).toContain("Fake Invite-only App");
     expect(await appsListed(used, "your-apps")).toEqual(["Fake Invite-only App"]);
@@ -144,13 +144,4 @@ async function appsListed(html: string, list: "your-apps" | "more-apps"): Promis
 
 async function yourAppsText(browser: TestBrowser): Promise<string> {
   return (await textsOf(await (await browser.get("/")).text(), 'section[aria-labelledby="your-apps"]')).join(" ");
-}
-
-async function withdrawInviteOnlyApp(user: User): Promise<void> {
-  await env.CORE_DB.prepare(
-    `DELETE FROM app_access
-     WHERE app_id = 'fake-invite-only-app' AND account_id = (SELECT id FROM accounts WHERE workos_user_id = ?)`,
-  )
-    .bind(user.id)
-    .run();
 }

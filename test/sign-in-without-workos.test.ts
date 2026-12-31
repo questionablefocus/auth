@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { pageText, TestBrowser } from "./support/browser";
 import { withWorkerSettings } from "./support/env";
-import { pressContinueWith, signInAtWorkOS } from "./support/sign-in";
+import { isSignedIn, pressContinueWith, signInAtWorkOS } from "./support/sign-in";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 describe("sign-in without WorkOS set up", () => {
@@ -22,7 +22,7 @@ describe("sign-in without WorkOS set up", () => {
       expect(signInPage).toContain("Continue with Microsoft");
       expect(continued.status).toBe(503);
       expect(await pageText(continued)).toContain("Sign-in isn't available yet");
-      expect(browser.cookie("__Host-qf_sign_in")).toBeUndefined();
+      expect(continued.headers.getSetCookie()).toEqual([]);
     },
   );
 });
@@ -46,6 +46,6 @@ describe("finishing a sign-in when WorkOS can't help", () => {
     expect(page).toContain("Sign-in isn't working right now");
     expect(page).toContain("Try again");
     expect(page).not.toMatch(/client|invalid|secret/i);
-    expect(browser.cookie("__Host-qf_session")).toBeUndefined();
+    expect(await isSignedIn(browser)).toBe(false);
   });
 });

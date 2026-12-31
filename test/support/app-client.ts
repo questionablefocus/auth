@@ -1,10 +1,9 @@
 import { type AuthClientOptions, createAuthClient } from "@questionablefocus/auth-client";
-import { exports } from "cloudflare:workers";
 
-import { FAKE_APP } from "./app-sign-in";
+import { fetchFromAppServer } from "./app-server";
+import { FAKE_APP, FAKE_APP_SECRET } from "./app-sign-in";
 import { TEST_ORIGIN } from "./browser";
 import { CookieJar } from "./cookie-jar";
-import { FAKE_APP_SECRET } from "./token";
 
 /** The fake app's origin, where its callback is registered in development. */
 export const FAKE_APP_ORIGIN = new URL(FAKE_APP.callback).origin;
@@ -15,7 +14,7 @@ export function fakeAppAuth(options: Partial<AuthClientOptions> = {}) {
     issuer: TEST_ORIGIN,
     clientId: FAKE_APP.id,
     clientSecret: FAKE_APP_SECRET,
-    fetch: async (input, init) => exports.default.fetch(input, init),
+    fetch: fetchFromAppServer,
     ...options,
   });
 }

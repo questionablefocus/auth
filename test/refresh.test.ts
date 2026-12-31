@@ -2,13 +2,13 @@ import type { User } from "@workos-inc/node";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { hiddenFieldValue, TestBrowser } from "./support/browser";
-import { signIn } from "./support/sign-in";
+import { grantInviteOnlyAccess, revokeInviteOnlyAccess } from "./support/app-access";
+import { INVITE_ONLY_APP } from "./support/app-sign-in";
+import { TestBrowser } from "./support/browser";
+import { signIn, signOut } from "./support/sign-in";
 import {
   codeForFakeApp,
   expectInvalidGrant,
-  grantInviteOnlyAccess,
-  INVITE_ONLY_APP,
   postRefresh,
   postToRevoke,
   postToToken,
@@ -162,7 +162,7 @@ describe("reusing a retired refresh token", () => {
 describe("a refresh checks again, and revokes the app session, when", () => {
   it("the person has signed out of the auth service", async () => {
     const { tokens, browser } = await tokensForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
-    await browser.post("/sign-out", { csrf: await hiddenFieldValue(await browser.get("/"), "csrf") });
+    await signOut(browser);
 
     await expectInvalidGrant(await postRefresh(tokens.refresh_token));
   });
@@ -170,7 +170,7 @@ describe("a refresh checks again, and revokes the app session, when", () => {
   it("the person has signed out, even for a second request refreshing within 30 seconds", async () => {
     const { tokens, browser } = await tokensForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
     await postRefresh(tokens.refresh_token);
-    await browser.post("/sign-out", { csrf: await hiddenFieldValue(await browser.get("/"), "csrf") });
+    await signOut(browser);
 
     await expectInvalidGrant(await postRefresh(tokens.refresh_token));
   });
@@ -188,11 +188,7 @@ describe("a refresh checks again, and revokes the app session, when", () => {
     const refreshToken = await refreshTokenForInviteOnlyApp(ada);
     const first = await postRefresh(refreshToken, INVITE_ONLY_APP);
     const { refresh_token: current } = await first.json<TokenResponse>();
-    await env.CORE_DB.prepare(
-      `DELETE FROM app_access WHERE app_id = ? AND account_id = (SELECT id FROM accounts WHERE workos_user_id = ?)`,
-    )
-      .bind(INVITE_ONLY_APP.id, ada.id)
-      .run();
+    await revokeInviteOnlyAccess(ada);
 
     await expectInvalidGrant(await postRefresh(current, INVITE_ONLY_APP));
 

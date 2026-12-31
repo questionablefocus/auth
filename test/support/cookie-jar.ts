@@ -1,3 +1,33 @@
+/** A `Set-Cookie` header, read as a browser reads it: attribute names in lower case, valueless ones as "". */
+export interface SetCookie {
+  name: string;
+  value: string;
+  attributes: Map<string, string>;
+}
+
+export function parseSetCookie(setCookie: string): SetCookie {
+  const [pair = "", ...attributes] = setCookie.split(";");
+  const [name = "", ...value] = pair.trim().split("=");
+  return {
+    name,
+    value: value.join("="),
+    attributes: new Map(
+      attributes.map((attribute) => {
+        const [attributeName = "", ...attributeValue] = attribute.trim().split("=");
+        return [attributeName.toLowerCase(), attributeValue.join("=")];
+      }),
+    ),
+  };
+}
+
+/** Whether a browser forgets the cookie at once: a `Max-Age` of zero or less, or an `Expires` in the past. */
+function clears({ attributes }: SetCookie): boolean {
+  const maxAge = attributes.get("max-age");
+  if (maxAge !== undefined) return Number(maxAge) <= 0;
+  const expires = attributes.get("expires");
+  return expires !== undefined && Date.parse(expires) <= Date.now();
+}
+
 /** A browser's cookies for one site: it keeps what `Set-Cookie` headers set, and forgets what they clear. */
 export class CookieJar {
   readonly #cookies = new Map<string, string>();
@@ -16,13 +46,17 @@ export class CookieJar {
     this.#cookies.set(name, value);
   }
 
+  /** Another jar holding the same cookies, which changes separately from now on. */
+  copy(): CookieJar {
+    const copy = new CookieJar();
+    for (const [name, value] of this.#cookies) copy.set(name, value);
+    return copy;
+  }
+
   accept(setCookies: string[]): void {
-    for (const setCookie of setCookies) {
-      const [pair = "", ...attributes] = setCookie.split(";");
-      const [name = "", ...value] = pair.trim().split("=");
-      const expired = attributes.some((attribute) => attribute.trim().toLowerCase() === "max-age=0");
-      if (expired) this.#cookies.delete(name);
-      else this.#cookies.set(name, value.join("="));
+    for (const cookie of setCookies.map(parseSetCookie)) {
+      if (clears(cookie)) this.#cookies.delete(cookie.name);
+      else this.#cookies.set(cookie.name, cookie.value);
     }
   }
 }

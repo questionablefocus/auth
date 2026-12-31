@@ -1,5 +1,9 @@
+import type { Page } from "@playwright/test";
+
+import { requireSetting } from "./settings";
+
 /** Where Playwright's WorkOS emulator listens (playwright.config.ts). */
-const WORKOS_EMULATOR_URL = process.env.WORKOS_EMULATOR_URL ?? "";
+const WORKOS_EMULATOR_URL = requireSetting("WORKOS_EMULATOR_URL");
 
 /**
  * Gives the emulator a person to sign in as, as Google or Microsoft would know them. The real WorkOS creates its user
@@ -18,4 +22,10 @@ export async function addPersonToTheProvider(person: { email: string; firstName:
     }),
   });
   if (!response.ok) throw new Error(`The emulator refused the user: HTTP ${response.status}`);
+}
+
+/** The WorkOS emulator's sign-in page, standing in for Google's or Microsoft's. */
+export async function signInAtTheProvider(page: Page, email: string) {
+  await page.getByLabel("Email").fill(email);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
 }

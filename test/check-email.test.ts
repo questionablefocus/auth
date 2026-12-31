@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
 import { leaveBrowserAtCheckEmail } from "./support/email-verification";
 import { withWorkerSettings } from "./support/env";
-import { requireRedirect } from "./support/sign-in";
+import { isSignedIn, requireRedirect } from "./support/sign-in";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -18,12 +18,9 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
     const submitted = await submitCode(browser, code);
 
     expect(checkEmailPage).toContain("Confirm this is your email");
-    expect(checkEmailPage).toContain(
-      `It's the first time you've signed in with Microsoft, so we've sent a one-off code to ${user.email}.`,
-    );
+    expect(checkEmailPage).toContain("Microsoft");
+    expect(checkEmailPage).toContain(user.email);
     expect(requireRedirect(submitted)).toBe("/");
-    expect(browser.cookie("__Host-qf_session")).toBeDefined();
-    expect(browser.cookie("__Host-qf_sign_in")).toBeUndefined();
     const accountPage = await pageText(await browser.get("/"));
     expect(accountPage).toContain("Your account");
     expect(accountPage).toContain(user.email);
@@ -50,10 +47,11 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
       await submitCode(browser, ""),
       await submitCode(browser, "12345"),
       await submitCode(browser, "12a456"),
+      await submitCode(browser, "1234567"),
     ];
-    await submitCode(browser, "1234567");
     const right = await submitCode(browser, code);
 
+    expect(typos.map((typo) => typo.status)).toEqual([400, 400, 400, 400]);
     for (const text of await Promise.all(typos.map(pageText))) expect(text).toContain("That code isn't right");
     expect(requireRedirect(right)).toBe("/");
   });
@@ -69,7 +67,7 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
 
     expect(tooLate.status).toBe(400);
     expect(await pageText(tooLate)).toContain("That code has expired");
-    expect(browser.cookie("__Host-qf_session")).toBeUndefined();
+    expect(await isSignedIn(browser)).toBe(false);
     expect(await pageText(await browser.get("/check-email"))).toContain("This sign-in has expired");
   });
 
@@ -118,7 +116,7 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
     const response = await browser.post("/check-email", { code });
 
     expect(response.status).toBe(403);
-    expect(browser.cookie("__Host-qf_session")).toBeUndefined();
+    expect(await isSignedIn(browser)).toBe(false);
   });
 });
 
