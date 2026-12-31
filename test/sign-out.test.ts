@@ -85,6 +85,16 @@ describe("signing out of all apps", () => {
     expect((await postRefresh(tokens.refresh_token)).status).toBe(400);
   });
 
+  it("only asks when visited, so a link or image from another site can't sign anyone out", async () => {
+    const { tokens, browser } = await tokensForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+
+    const visits = [await browser.get("/sign-out"), await browser.get(signOutUrl({ client_id: "fake-app" }))];
+
+    expect(visits.map((visit) => visit.status)).toEqual([200, 200]);
+    expect(await isSignedIn(browser)).toBe(true);
+    expect((await postRefresh(tokens.refresh_token)).status).toBe(200);
+  });
+
   it("sends someone already signed out straight back to the app", async () => {
     const response = await new TestBrowser().get(
       signOutUrl({ client_id: "fake-app", post_logout_redirect_uri: FAKE_APP_HOME }),

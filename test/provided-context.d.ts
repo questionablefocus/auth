@@ -8,5 +8,7 @@ declare module "vitest" {
     workosEmulatorUrl: string;
     /** Where the testing kit's fake issuer listens (test/fake-issuer-setup.ts). */
     fakeIssuerUrl: string;
+    /** Each rate limit's requests a minute in the Worker tests, lower than production's (vitest.config.ts). */
+    rateLimits: { signInRequests: number; appServerRequests: number };
   }
 }

@@ -5,6 +5,10 @@ import { parseSetCookie, type SetCookie } from "./support/cookie-jar";
 import { isSignedIn, pressContinueWith, requireRedirect, signIn, signInAtWorkOS, signOut } from "./support/sign-in";
 import { activeWorkOSSessionsOf, seedWorkOSUser, updateWorkOSUser } from "./support/workos-emulator";
 
+const DAY = 24 * 60 * 60 * 1000;
+/** How long a sign-in lasts: 400 days, the longest a browser keeps a cookie. */
+const SESSION_LIFETIME = 400 * DAY;
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -19,7 +23,7 @@ describe("signing in with Google or Microsoft", () => {
     expect(requireRedirect(callback)).toBe("/");
     const cookies = cookiesSetBy(callback);
     for (const cookie of cookies) expectSecureCookie(cookie);
-    expect(cookies.find((cookie) => cookie.value)?.attributes.get("max-age")).toBe(String(400 * 24 * 60 * 60));
+    expect(cookies.find((cookie) => cookie.value)?.attributes.get("max-age")).toBe(String(SESSION_LIFETIME / 1000));
     const accountPage = await pageText(await browser.get("/"));
     expect(accountPage).toContain("Your account");
     expect(accountPage).toContain("Ada Lovelace");
@@ -117,6 +121,63 @@ describe("signing in with Google or Microsoft", () => {
     expect(await isSignedIn(browser)).toBe(false);
   });
 
+  it("lets a provider's error use up the sign-in it answers, so its callback can't finish it afterwards", async () => {
+    const browser = new TestBrowser();
+    const callbackUrl = await signInAtWorkOS(
+      await pressContinueWith(browser, "google"),
+      await seedWorkOSUser({ email: "ada@example.com" }),
+    );
+    const state = new URL(callbackUrl).searchParams.get("state");
+    const withTheSignInCookie = browser.clone();
+
+    const providerError = await browser.get(`/callback/workos?error=server_error&state=${state}`);
+    const callback = await withTheSignInCookie.get(callbackUrl);
+
+    expect(providerError.status).toBe(400);
+    await expectRefusedAsExpired(callback, withTheSignInCookie);
+  });
+
+  it("refuses a callback with a code WorkOS won't take as an expired sign-in, not as WorkOS failing", async () => {
+    const browser = new TestBrowser();
+    const callbackUrl = new URL(
+      await signInAtWorkOS(
+        await pressContinueWith(browser, "google"),
+        await seedWorkOSUser({ email: "ada@example.com" }),
+      ),
+    );
+    callbackUrl.searchParams.set("code", "not-a-code-workos-issued");
+
+    await expectRefusedAsExpired(await browser.get(callbackUrl.href), browser);
+  });
+
+  it("replaces the session a browser already has when someone else signs in on it, ending its WorkOS session", async () => {
+    const ada = await seedWorkOSUser({ email: "ada@example.com" });
+    const grace = await seedWorkOSUser({ email: "grace@example.com" });
+    const browser = new TestBrowser();
+    await signIn(browser, ada);
+    const withAdasSession = browser.clone();
+    expect(await activeWorkOSSessionsOf(ada)).toHaveLength(1);
+
+    await browser.get(await signInAtWorkOS(await pressContinueOnASignInPageLeftOpen(browser), grace));
+
+    expect(await pageText(await browser.get("/"))).toContain(grace.email);
+    expect(await isSignedIn(withAdasSession)).toBe(false);
+    await vi.waitFor(async () => expect(await activeWorkOSSessionsOf(ada)).toHaveLength(0), { timeout: 5_000 });
+  }, 10_000);
+
+  it("keeps a person signed in for 400 days, the longest a browser keeps a cookie", async () => {
+    const browser = new TestBrowser();
+    await signIn(browser, await seedWorkOSUser({ email: "ada@example.com" }));
+    const signedInAt = Date.now();
+
+    vi.useFakeTimers({ toFake: ["Date"], now: signedInAt + SESSION_LIFETIME - 60_000 });
+    const justBefore = await isSignedIn(browser);
+    vi.setSystemTime(signedInAt + SESSION_LIFETIME + 1_000);
+    const justAfter = await isSignedIn(browser);
+
+    expect([justBefore, justAfter]).toEqual([true, false]);
+  });
+
   it("sends a signed-in person from the sign-in page to their account", async () => {
     const browser = new TestBrowser();
     await signIn(browser, await seedWorkOSUser({ email: "ada@example.com" }));
@@ -208,6 +269,15 @@ function expectSecureCookie({ name, attributes }: SetCookie) {
 
 function cookiesSetBy(response: Response): SetCookie[] {
   return response.headers.getSetCookie().map(parseSetCookie);
+}
+
+/**
+ * Presses "Continue with Google" on a sign-in page opened before this browser signed in, say in another tab: opened
+ * now, the sign-in page would send a signed-in person to their account instead.
+ */
+async function pressContinueOnASignInPageLeftOpen(browser: TestBrowser): Promise<Response> {
+  const csrf = await hiddenFieldValue(await browser.get("/"), "csrf");
+  return browser.post("/sign-in", { csrf, provider: "google" });
 }
 
 async function csrfTokenOf(browser: TestBrowser): Promise<string> {
