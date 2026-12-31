@@ -27,12 +27,13 @@ export async function replaceSession(
 ): Promise<{ sessionCookie: string; retiredWorkOSSessionId: string | null }> {
   const token = newToken();
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + SESSION_LIFETIME_SECONDS * 1000);
+  const nowIso = now.toISOString();
+  const expiresAt = new Date(now.getTime() + SESSION_LIFETIME_SECONDS * 1000).toISOString();
   const startNewSession = env.CORE_DB.prepare(
     `INSERT INTO sessions (id, token_hash, account_id, workos_session_id, created_at, expires_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
-  ).bind(newUlid(), await sha256Hex(token), accountId, workosSessionId, now.toISOString(), expiresAt.toISOString());
-  const retireOldSession = await revokeSessionStatement(request);
+  ).bind(newUlid(), await sha256Hex(token), accountId, workosSessionId, nowIso, expiresAt);
+  const retireOldSession = await revokeSessionStatement(request, nowIso);
   const results = await env.CORE_DB.batch<RevokedSession>(
     retireOldSession ? [retireOldSession, startNewSession] : [startNewSession],
   );
@@ -53,24 +54,36 @@ export interface SignedInSession {
 export async function signedInSession(request: Request): Promise<SignedInSession | null> {
   const token = readCookie(request, SESSION_COOKIE);
   if (!isWellFormedToken(token)) return null;
-  return liveSessionWhere("sessions.token_hash = ?", await sha256Hex(token));
+  return findLiveSession({ tokenHash: await sha256Hex(token) });
 }
 
 /** The session `sessionId`, for `accountId`, if it's still live: a code or access token issued in it is still good. */
 export async function liveSession(sessionId: string, accountId: string): Promise<SignedInSession | null> {
-  return liveSessionWhere("sessions.id = ? AND accounts.id = ?", sessionId, accountId);
+  return findLiveSession({ sessionId, accountId });
 }
 
+type LiveSessionLookup = { tokenHash: string } | { sessionId: string; accountId: string };
+
+const LIVE_SESSION_BY_TOKEN_SQL = `SELECT sessions.id AS sessionId, accounts.id AS accountId, accounts.email,
+       accounts.email_verified AS emailVerified, accounts.name, accounts.picture_url AS pictureUrl
+FROM sessions JOIN accounts ON accounts.id = sessions.account_id
+WHERE sessions.token_hash = ? AND sessions.revoked_at IS NULL AND sessions.expires_at > ?`;
+
+const LIVE_SESSION_BY_ID_SQL = `SELECT sessions.id AS sessionId, accounts.id AS accountId, accounts.email,
+       accounts.email_verified AS emailVerified, accounts.name, accounts.picture_url AS pictureUrl
+FROM sessions JOIN accounts ON accounts.id = sessions.account_id
+WHERE sessions.id = ? AND accounts.id = ? AND sessions.revoked_at IS NULL AND sessions.expires_at > ?`;
+
 /** The one place that decides a session is live: not revoked, not expired. */
-async function liveSessionWhere(condition: string, ...values: string[]): Promise<SignedInSession | null> {
-  const row = await env.CORE_DB.prepare(
-    `SELECT sessions.id AS sessionId, accounts.id AS accountId, accounts.email, accounts.email_verified AS emailVerified,
-            accounts.name, accounts.picture_url AS pictureUrl
-     FROM sessions JOIN accounts ON accounts.id = sessions.account_id
-     WHERE ${condition} AND sessions.revoked_at IS NULL AND sessions.expires_at > ?`,
-  )
-    .bind(...values, new Date().toISOString())
-    .first<{ sessionId: string; accountId: string; emailVerified: number } & Omit<SignedInAccount, "emailVerified">>();
+async function findLiveSession(lookup: LiveSessionLookup): Promise<SignedInSession | null> {
+  const now = new Date().toISOString();
+  const statement =
+    "tokenHash" in lookup
+      ? env.CORE_DB.prepare(LIVE_SESSION_BY_TOKEN_SQL).bind(lookup.tokenHash, now)
+      : env.CORE_DB.prepare(LIVE_SESSION_BY_ID_SQL).bind(lookup.sessionId, lookup.accountId, now);
+  const row = await statement.first<
+    { sessionId: string; accountId: string; emailVerified: number } & Omit<SignedInAccount, "emailVerified">
+  >();
   if (!row) return null;
   const { sessionId, accountId, email, emailVerified, name, pictureUrl } = row;
   return { sessionId, accountId, account: { email, emailVerified: emailVerified === 1, name, pictureUrl } };
@@ -88,7 +101,7 @@ export const clearedSessionCookie = clearedHostCookie(SESSION_COOKIE);
  * The database revokes every app session that came from it too (migration 0006). The caller clears the cookie.
  */
 export async function revokeSessionInCookie(request: Request): Promise<string | null> {
-  const revoke = await revokeSessionStatement(request);
+  const revoke = await revokeSessionStatement(request, new Date().toISOString());
   return revoke ? workosSessionIdOf(await revoke.run<RevokedSession>()) : null;
 }
 
@@ -96,13 +109,13 @@ interface RevokedSession {
   workosSessionId: string | null;
 }
 
-async function revokeSessionStatement(request: Request): Promise<D1PreparedStatement | null> {
+async function revokeSessionStatement(request: Request, now: string): Promise<D1PreparedStatement | null> {
   const token = readCookie(request, SESSION_COOKIE);
   if (!isWellFormedToken(token)) return null;
   return env.CORE_DB.prepare(
-    `UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL
+    `UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
      RETURNING workos_session_id AS workosSessionId`,
-  ).bind(new Date().toISOString(), await sha256Hex(token));
+  ).bind(now, await sha256Hex(token), now);
 }
 
 function workosSessionIdOf(revoked: D1Result<RevokedSession> | undefined): string | null {

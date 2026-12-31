@@ -1,10 +1,13 @@
 import { WorkOS, type WorkOSOptions } from "@workos-inc/node";
 
+import { appEnvironmentFrom } from "~/apps";
+
 /** The Worker env values the WorkOS client is built from. `WORKOS_API_URL` is unset in production, where the SDK talks to the real API. */
 export interface WorkOSEnv {
   WORKOS_API_KEY?: string;
   WORKOS_CLIENT_ID?: string;
   WORKOS_API_URL?: string;
+  APP_ENVIRONMENT?: string;
 }
 
 /**
@@ -15,7 +18,7 @@ export function createWorkOSClient(env: WorkOSEnv): WorkOS {
   return new WorkOS({
     apiKey: requireSetting(env, "WORKOS_API_KEY"),
     clientId: requireSetting(env, "WORKOS_CLIENT_ID"),
-    ...apiHostOptions(env.WORKOS_API_URL),
+    ...apiHostOptions(env.WORKOS_API_URL, env.APP_ENVIRONMENT),
   });
 }
 
@@ -35,11 +38,29 @@ function requireSetting(env: WorkOSEnv, name: "WORKOS_API_KEY" | "WORKOS_CLIENT_
 }
 
 /** The SDK takes a host, port and scheme rather than a URL, and ignores any path. */
-function apiHostOptions(apiUrl: string | undefined): Pick<WorkOSOptions, "apiHostname" | "port" | "https"> {
+function apiHostOptions(
+  apiUrl: string | undefined,
+  appEnvironment: string | undefined,
+): Pick<WorkOSOptions, "apiHostname" | "port" | "https"> {
   if (!apiUrl) return {};
-  const url = new URL(apiUrl);
-  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.pathname !== "/" || url.search || url.hash) {
-    throw new Error(`WORKOS_API_URL must be an http(s) origin, such as http://localhost:4100, not ${apiUrl}.`);
+  if (appEnvironmentFrom(appEnvironment) !== "development") {
+    throw new Error("WORKOS_API_URL may only be set in development.");
+  }
+  let url: URL;
+  try {
+    url = new URL(apiUrl);
+  } catch {
+    throw new Error("WORKOS_API_URL must be an http(s) origin, such as http://localhost:4100.");
+  }
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error("WORKOS_API_URL must be an http(s) origin, such as http://localhost:4100.");
   }
   return {
     apiHostname: url.hostname,

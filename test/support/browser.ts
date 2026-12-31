@@ -23,7 +23,9 @@ export class TestBrowser {
 
   /** Submits a form, as a page on this site would unless `headers` say otherwise. */
   async post(path: string, fields: Record<string, string>, headers?: HeadersInit): Promise<Response> {
-    return this.#send(path, { method: "POST", body: new URLSearchParams(fields), headers });
+    const postHeaders = new Headers(headers);
+    if (!postHeaders.has("Sec-Fetch-Site")) postHeaders.set("Sec-Fetch-Site", "same-origin");
+    return this.#send(path, { method: "POST", body: new URLSearchParams(fields), headers: postHeaders });
   }
 
   cookie(name: string): string | undefined {

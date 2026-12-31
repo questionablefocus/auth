@@ -3,12 +3,13 @@ import { data, Link, redirect } from "react-router";
 
 import { appEnvironmentFrom, findApp } from "~/apps";
 import { AccountSummary } from "~/components/account-summary";
-import { CARD, SECONDARY_BUTTON } from "~/components/card";
+import { CARD, PRIMARY_BUTTON, SECONDARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { DashboardAppLists } from "~/components/dashboard-apps";
 import { signOutOfAppFromDashboard } from "~/lib/app-sessions.server";
-import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
+import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
 import { type DashboardApps, dashboardApps } from "~/lib/dashboard.server";
+import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
 import { type SignedInAccount, signedInSession } from "~/lib/sessions.server";
 
 import type { Route } from "./+types/home";
@@ -35,8 +36,8 @@ export async function loader({ request }: Route.LoaderArgs) {
  * longer signed in here just sees the page again.
  */
 export async function action({ request }: Route.ActionArgs) {
-  const form = await request.formData();
-  await requireCsrfToken(request, form);
+  await requireWithinSignInRateLimit(request, "sign-out");
+  const form = await requireCsrfForm(request);
   const session = await signedInSession(request);
   if (!session) return redirect("/");
   const appId = form.get("app");
@@ -96,10 +97,7 @@ function SignedOutPage() {
       <p className="mt-2 text-stone-700">
         One account for every Questionable Focus app. Sign in with Google or Microsoft to see yours, or to create one.
       </p>
-      <Link
-        to="/sign-in"
-        className="mt-6 inline-flex h-11 items-center rounded-lg bg-stone-900 px-5 font-medium text-white hover:bg-stone-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
-      >
+      <Link to="/sign-in" className={`mt-6 inline-flex items-center ${PRIMARY_BUTTON}`}>
         Sign in
       </Link>
     </section>

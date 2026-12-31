@@ -1,6 +1,8 @@
 import type { User } from "@workos-inc/node";
 import { env } from "cloudflare:workers";
 
+import { appEnvironmentFrom } from "~/apps";
+
 import { newUlid } from "./ulid.server";
 
 /**
@@ -27,7 +29,7 @@ export async function findOrCreateAccount(user: User): Promise<string> {
       user.email,
       user.emailVerified ? 1 : 0,
       displayName(user),
-      user.profilePictureUrl,
+      normalizedPictureUrl(user.profilePictureUrl),
       now,
       now,
     )
@@ -37,6 +39,22 @@ export async function findOrCreateAccount(user: User): Promise<string> {
 }
 
 function displayName(user: User): string | null {
-  const fullName = user.name ?? [user.firstName, user.lastName].filter(Boolean).join(" ");
-  return fullName.trim() || null;
+  const name = user.name?.trim();
+  if (name) return name;
+  const fullName = [user.firstName?.trim(), user.lastName?.trim()].filter(Boolean).join(" ");
+  return fullName || null;
+}
+
+function normalizedPictureUrl(pictureUrl: string | null | undefined): string | null {
+  const trimmed = pictureUrl?.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol === "https:") return trimmed;
+  if (parsed.protocol === "http:" && appEnvironmentFrom(env.APP_ENVIRONMENT) === "development") return trimmed;
+  return null;
 }

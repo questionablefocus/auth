@@ -39,21 +39,23 @@ interface PendingSignInRow extends SignInInProgress {
 /**
  * Records a sign-in on its way to the provider, bound to this browser by the returned __Host-qf_sign_in cookie.
  * `state` and the PKCE `codeVerifier` are for the WorkOS leg; `appSignInQuery` is the app sign-in it resumes.
+ * Any previous pending sign-in held by this browser's cookie is cleared in the same write.
  */
-export async function beginPendingSignIn({
-  provider,
-  state,
-  codeVerifier,
-  appSignInQuery,
-}: SignInAtProvider & { state: string }): Promise<string> {
-  return recordPendingSignIn({
-    provider,
-    appSignInQuery,
-    stateHash: await sha256Hex(state),
-    codeVerifier,
-    pendingAuthenticationToken: null,
-    email: null,
-  });
+export async function beginPendingSignIn(
+  request: Request,
+  { provider, state, codeVerifier, appSignInQuery }: SignInAtProvider & { state: string },
+): Promise<string> {
+  return recordPendingSignIn(
+    {
+      provider,
+      appSignInQuery,
+      stateHash: await sha256Hex(state),
+      codeVerifier,
+      pendingAuthenticationToken: null,
+      email: null,
+    },
+    readCookie(request, SIGN_IN_COOKIE),
+  );
 }
 
 /**
@@ -64,23 +66,34 @@ export async function pauseSignInForEmailCode(paused: Omit<SignInAwaitingEmailCo
   return recordPendingSignIn({ ...paused, stateHash: null, codeVerifier: null });
 }
 
+export type TakenPendingSignIn =
+  | { status: "found"; pending: SignInAtProvider }
+  | { status: "expired"; appSignInQuery: string | null }
+  | { status: "missing" };
+
 /**
  * Takes this browser's sign-in at the provider, if it was started with this `state`, deleting it so it can be used
- * only once, if it hasn't expired. Anything else (no cookie, no such sign-in, another sign-in's state, expired) is
- * null: the callback didn't come from a sign-in this browser started. A callback with the wrong state leaves the
- * browser's real sign-in alone.
+ * only once. A matched row past its expiry returns `expired` with its `appSignInQuery` so the caller can clear the
+ * stale cookie and preserve the app sign-in on "Try again". A callback with the wrong state leaves the browser's real
+ * sign-in alone and returns `missing`.
  */
-export async function takePendingSignIn(request: Request, state: string | null): Promise<SignInAtProvider | null> {
+export async function takePendingSignIn(request: Request, state: string | null): Promise<TakenPendingSignIn> {
   const token = readCookie(request, SIGN_IN_COOKIE);
-  if (!isWellFormedToken(token) || !state) return null;
+  if (!isWellFormedToken(token) || !state) return { status: "missing" };
   const pending = await env.CORE_DB.prepare(
     `DELETE FROM pending_sign_ins WHERE token_hash = ? AND state_hash = ?
      RETURNING provider, code_verifier AS codeVerifier, authorize_request AS appSignInQuery, expires_at AS expiresAt`,
   )
     .bind(await sha256Hex(token), await sha256Hex(state))
     .first<SignInAtProvider & { expiresAt: string }>();
-  if (!pending || pending.expiresAt <= new Date().toISOString() || !isSignInProvider(pending.provider)) return null;
-  return { provider: pending.provider, codeVerifier: pending.codeVerifier, appSignInQuery: pending.appSignInQuery };
+  if (!pending || !isSignInProvider(pending.provider)) return { status: "missing" };
+  if (pending.expiresAt <= new Date().toISOString()) {
+    return { status: "expired", appSignInQuery: pending.appSignInQuery };
+  }
+  return {
+    status: "found",
+    pending: { provider: pending.provider, codeVerifier: pending.codeVerifier, appSignInQuery: pending.appSignInQuery },
+  };
 }
 
 /** This browser's sign-in waiting for an emailed code, if it has one that hasn't expired. */
@@ -102,12 +115,19 @@ export async function deletePendingSignIn(id: string): Promise<void> {
 }
 
 /** Inserts a sign-in in progress, clears out abandoned ones, and returns the cookie that finds it. */
-async function recordPendingSignIn(row: PendingSignInRow): Promise<string> {
+async function recordPendingSignIn(row: PendingSignInRow, previousToken?: string): Promise<string> {
   const token = newToken();
   const now = new Date();
   const expiresAt = new Date(now.getTime() + PENDING_SIGN_IN_LIFETIME_SECONDS * 1000);
-  await env.CORE_DB.batch([
+  const statements: D1PreparedStatement[] = [
     env.CORE_DB.prepare("DELETE FROM pending_sign_ins WHERE expires_at <= ?").bind(now.toISOString()),
+  ];
+  if (isWellFormedToken(previousToken)) {
+    statements.push(
+      env.CORE_DB.prepare("DELETE FROM pending_sign_ins WHERE token_hash = ?").bind(await sha256Hex(previousToken)),
+    );
+  }
+  statements.push(
     env.CORE_DB.prepare(
       `INSERT INTO pending_sign_ins (id, token_hash, provider, state_hash, code_verifier, pending_authentication_token,
                                      email, authorize_request, created_at, expires_at)
@@ -124,6 +144,7 @@ async function recordPendingSignIn(row: PendingSignInRow): Promise<string> {
       now.toISOString(),
       expiresAt.toISOString(),
     ),
-  ]);
+  );
+  await env.CORE_DB.batch(statements);
   return hostCookie(SIGN_IN_COOKIE, token, PENDING_SIGN_IN_LIFETIME_SECONDS);
 }

@@ -1,5 +1,6 @@
 import { data, redirect } from "react-router";
 
+import { CARD, SECONDARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { GoogleLogo, MicrosoftLogo } from "~/components/provider-logos";
 import { SignInProblem } from "~/components/sign-in-problem";
@@ -9,7 +10,7 @@ import {
   checkAuthorizeRequest,
   urlAfterSignIn,
 } from "~/lib/authorize-request.server";
-import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
+import { csrfTokenForForms, requireCsrfForm } from "~/lib/csrf.server";
 import { requireWithinSignInRateLimit } from "~/lib/rate-limits.server";
 import { signedInAccount } from "~/lib/sessions.server";
 import { isSignInProvider, SIGN_IN_PROVIDER_NAMES, type SignInProvider } from "~/lib/sign-in-providers";
@@ -31,8 +32,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 /** Sends the person to the provider they chose, through WorkOS, or explains why sign-in isn't available. */
 export async function action({ request }: Route.ActionArgs) {
   await requireWithinSignInRateLimit(request, "sign-in");
-  const form = await request.formData();
-  await requireCsrfToken(request, form);
+  const form = await requireCsrfForm(request);
   const provider = form.get("provider");
   if (!isSignInProvider(provider)) throw data("That isn't a provider we sign in with.", { status: 400 });
   const appSignIn = appSignInOnThisPage(request);
@@ -61,7 +61,7 @@ export default function SignIn({ loaderData, actionData }: Route.ComponentProps)
   if (actionData?.problem) return <SignInProblem {...actionData} />;
 
   return (
-    <section aria-labelledby="sign-in" className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+    <section aria-labelledby="sign-in" className={CARD}>
       <h1 id="sign-in" className="text-2xl font-semibold">
         {loaderData.appName ? `Sign in to continue to ${loaderData.appName}` : "Sign in to Questionable Focus"}
       </h1>
@@ -77,7 +77,7 @@ export default function SignIn({ loaderData, actionData }: Route.ComponentProps)
             <input type="hidden" name="provider" value={provider} />
             <button
               type="submit"
-              className="flex h-12 w-full items-center justify-center gap-3 rounded-lg border border-stone-300 bg-white px-4 font-medium text-stone-900 hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
+              className={`flex h-12 w-full items-center justify-center gap-3 px-4 text-stone-900 ${SECONDARY_BUTTON}`}
             >
               <Logo />
               Continue with {SIGN_IN_PROVIDER_NAMES[provider]}

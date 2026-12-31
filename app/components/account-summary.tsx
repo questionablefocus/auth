@@ -31,7 +31,7 @@ function AccountPicture({ account }: { account: SignedInAccount }) {
       />
     );
   }
-  const initial = (account.name ?? account.email).charAt(0).toUpperCase();
+  const initial = Array.from(account.name?.trim() || account.email)[0]?.toUpperCase() ?? "";
   return (
     <span
       aria-hidden="true"
