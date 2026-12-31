@@ -2,8 +2,10 @@ import { data, Link } from "react-router";
 
 import { AccountSummary } from "~/components/account-summary";
 import { CsrfField } from "~/components/csrf-field";
+import { DashboardAppLists } from "~/components/dashboard-apps";
 import { csrfTokenForForms } from "~/lib/csrf.server";
-import { type SignedInAccount, signedInAccount } from "~/lib/sessions.server";
+import { type DashboardApps, dashboardApps } from "~/lib/dashboard.server";
+import { type SignedInAccount, signedInSession } from "~/lib/sessions.server";
 
 import type { Route } from "./+types/home";
 
@@ -14,18 +16,37 @@ export function meta(): Route.MetaDescriptors {
   ];
 }
 
+/** For someone signed in, their account and their apps (the "Your apps" dashboard); for anyone else, how to sign in. */
 export async function loader({ request }: Route.LoaderArgs) {
-  const account = await signedInAccount(request);
-  if (!account) return { signedIn: null };
+  const session = await signedInSession(request);
+  if (!session) return { signedIn: null };
   const { csrfToken, headers } = csrfTokenForForms(request);
-  return data({ signedIn: { account, csrfToken } }, { headers });
+  const apps = await dashboardApps(session.accountId);
+  return data({ signedIn: { account: session.account, apps, csrfToken } }, { headers });
 }
 
 export default function Home({ loaderData: { signedIn } }: Route.ComponentProps) {
   return signedIn ? <AccountPage {...signedIn} /> : <SignedOutPage />;
 }
 
-function AccountPage({ account, csrfToken }: { account: SignedInAccount; csrfToken: string }) {
+function AccountPage({
+  account,
+  apps,
+  csrfToken,
+}: {
+  account: SignedInAccount;
+  apps: DashboardApps;
+  csrfToken: string;
+}) {
+  return (
+    <>
+      <AccountSection account={account} csrfToken={csrfToken} />
+      <DashboardAppLists {...apps} />
+    </>
+  );
+}
+
+function AccountSection({ account, csrfToken }: { account: SignedInAccount; csrfToken: string }) {
   return (
     <section aria-labelledby="account" className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
       <h1 id="account" className="text-2xl font-semibold">

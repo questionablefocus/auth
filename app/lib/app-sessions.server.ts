@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 
 import type { RegisteredApp } from "~/apps";
 
-import { confirmNextAppSignInAfterSigningOutOf, mayUseApp } from "./app-sign-ins.server";
+import { confirmNextAppSignInAfterSigningOutOf, mayUseApp, recordAppUse } from "./app-sign-ins.server";
 import { liveSession, type SignedInSession } from "./sessions.server";
 import { isWellFormedToken, newToken, sealWithToken, sha256Hex, unsealWithToken } from "./tokens.server";
 import { isUlid, newUlid } from "./ulid.server";
@@ -50,7 +50,8 @@ export async function startAppSession(app: RegisteredApp, session: SignedInSessi
  * is replaced, and the session extended for 30 days; the token it just replaced, presented again within 30 seconds,
  * gets the same new token. Then it checks again that the account exists, the auth session the app session came from
  * is live and the app still allows the account (Q1). Any other token from the family (a reuse), or a failed check,
- * revokes the app session. Returns the auth session and the new refresh token, or null.
+ * revokes the app session. A successful refresh counts as using the app ("Last used"). Returns the auth session and the
+ * new refresh token, or null.
  */
 export async function refreshAppSession(
   refreshToken: string,
@@ -65,6 +66,7 @@ export async function refreshAppSession(
     await revokeAppSession(appSessionId, app.id);
     return null;
   }
+  await recordAppUse(app, session.accountId);
   return { session, refreshToken: refreshed.refreshToken };
 }
 

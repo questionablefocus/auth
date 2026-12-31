@@ -14,6 +14,8 @@ export interface RegisteredApp {
   id: string;
   /** What the app is called on our pages ("Continue to Hiking as …"). */
   name: string;
+  /** One line on the "Your apps" dashboard. */
+  description: string;
   homeUrl: string;
   access: AppAccess;
   /** Where /authorize may send the person back with a code. */
@@ -56,6 +58,7 @@ const APPS: RegisteredApp[] = [
   {
     id: "hiking",
     name: "Hiking",
+    description: "Find hiking trails and plan multi-day hikes",
     homeUrl: "https://hiking.questionablefocus.com/",
     access: "open",
     callbacks: {
@@ -73,6 +76,7 @@ const APPS: RegisteredApp[] = [
   {
     id: "dailies",
     name: "Dailies",
+    description: "Daily word and number puzzles, with streaks on every device",
     homeUrl: "https://dailies.questionablefocus.com/",
     access: "open",
     callbacks: {
@@ -94,6 +98,7 @@ const DEVELOPMENT_ONLY_APPS: RegisteredApp[] = [
   {
     id: "fake-app",
     name: "Fake App",
+    description: "The app the tests sign in to",
     homeUrl: "http://localhost/",
     access: "open",
     callbacks: { production: [], preview: [], development: [LOCAL_CALLBACK] },
@@ -103,6 +108,7 @@ const DEVELOPMENT_ONLY_APPS: RegisteredApp[] = [
   {
     id: "fake-invite-only-app",
     name: "Fake Invite-only App",
+    description: "The invite-only app the tests sign in to",
     homeUrl: "http://localhost/",
     access: "invite_only",
     callbacks: { production: [], preview: [], development: [LOCAL_CALLBACK] },
@@ -116,9 +122,13 @@ export function appEnvironmentFrom(setting: string | undefined): AppEnvironment 
   return setting === "preview" || setting === "development" ? setting : "production";
 }
 
+/** Every app registered in this environment, in registry order. */
+export function registeredApps(environment: AppEnvironment): RegisteredApp[] {
+  return environment === "development" ? [...APPS, ...DEVELOPMENT_ONLY_APPS] : APPS;
+}
+
 export function findApp(clientId: string, environment: AppEnvironment): RegisteredApp | undefined {
-  const apps = environment === "development" ? [...APPS, ...DEVELOPMENT_ONLY_APPS] : APPS;
-  return apps.find((app) => app.id === clientId);
+  return registeredApps(environment).find((app) => app.id === clientId);
 }
 
 /**

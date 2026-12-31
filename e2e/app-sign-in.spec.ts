@@ -1,9 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { addPersonToTheProvider } from "./support/workos-emulator";
-
-/** The fake app that signs in through the auth service (e2e/fake-app/server.ts), started by playwright.config.ts. */
-const FAKE_APP_URL = process.env.FAKE_APP_URL ?? "";
+import { FAKE_APP_URL, newPersonAtTheProvider, signInAtTheProvider, signUpToTheFakeApp } from "./support/fake-app";
 
 test("a new person signs up from an app, continues to it, and lands back on the page they started from", async ({
   page,
@@ -117,26 +114,3 @@ test("an app's signed-out page offers to sign out of all apps, then comes back t
   await page.goto("/");
   await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
 });
-
-/** A person the provider knows (as Google would), with a unique address. Returns the address. */
-async function newPersonAtTheProvider(firstName: string, lastName: string): Promise<string> {
-  const email = `${firstName.toLowerCase()}-${crypto.randomUUID()}@example.com`;
-  await addPersonToTheProvider({ email, firstName, lastName });
-  return email;
-}
-
-/** Signs up from the fake app's home page and continues to it. */
-async function signUpToTheFakeApp(page: Page, email: string) {
-  await page.goto(`${FAKE_APP_URL}/`);
-  await page.getByRole("link", { name: "Sign in" }).click();
-  await page.getByRole("button", { name: "Continue with Google" }).click();
-  await signInAtTheProvider(page, email);
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(page.getByText(`(${email})`)).toBeVisible();
-}
-
-/** The WorkOS emulator's sign-in page, standing in for Google's or Microsoft's. */
-async function signInAtTheProvider(page: Page, email: string) {
-  await page.getByLabel("Email").fill(email);
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-}
