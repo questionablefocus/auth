@@ -2,7 +2,8 @@ import { env } from "cloudflare:workers";
 
 import { appEnvironmentFrom, type RegisteredApp, registeredApps } from "~/apps";
 
-import { appsAccountMayUse } from "./app-sign-ins.server";
+import { appsSignedInFrom } from "./app-sessions.server";
+import { appsAccountMayUse, appsSignedOutOfFromDashboardSince } from "./app-sign-ins.server";
 import type { SignedInSession } from "./sessions.server";
 
 /** An app as the dashboard lists it. */
@@ -19,7 +20,17 @@ export interface UsedApp extends ListedApp {
   lastUsedAt: string;
   /** "3 days ago", worked out on the server so the page reads the same before and after hydration. */
   lastUsedAgo: string;
+  onThisDevice: OnThisDevice;
 }
+
+/**
+ * `signed-in`: the app has a live app session from this browser's auth session. `signing-out`: the person signed out of
+ * it here from the dashboard in the last 15 minutes, so it may not have noticed yet. Otherwise null.
+ */
+export type OnThisDevice = "signed-in" | "signing-out" | null;
+
+/** Apps check back with the auth service at least this often (PLAN 1.2), so a sign-out reaches them within it. */
+const APPS_CHECK_BACK_WITHIN_MS = 15 * 60 * 1000;
 
 export interface DashboardApps {
   /** Apps the account has signed in to, most recently used first. */
@@ -32,16 +43,22 @@ export interface DashboardApps {
  * The apps on the account's dashboard, from this environment's registry: only apps the account may use (Q1), so an
  * invite-only app it has no access to never appears, even one it used before losing access.
  */
-export async function dashboardApps({ accountId }: SignedInSession): Promise<DashboardApps> {
+export async function dashboardApps(session: SignedInSession): Promise<DashboardApps> {
   const now = new Date();
-  const [apps, usage] = await Promise.all([
-    appsAccountMayUse(registeredApps(appEnvironmentFrom(env.APP_ENVIRONMENT)), accountId),
-    appUsageOf(accountId),
+  const [apps, usage, signedIn, signingOut] = await Promise.all([
+    appsAccountMayUse(registeredApps(appEnvironmentFrom(env.APP_ENVIRONMENT)), session.accountId),
+    appUsageOf(session.accountId),
+    appsSignedInFrom(session.sessionId),
+    appsSignedOutOfFromDashboardSince(session.sessionId, new Date(now.getTime() - APPS_CHECK_BACK_WITHIN_MS)),
   ]);
+  const onThisDevice = (appId: string): OnThisDevice =>
+    signedIn.has(appId) ? "signed-in" : signingOut.has(appId) ? "signing-out" : null;
   const appsById = new Map(apps.map((app) => [app.id, app]));
   const yourApps = usage.flatMap(({ appId, lastUsedAt }) => {
     const app = appsById.get(appId);
-    return app ? [{ ...toListedApp(app), lastUsedAt, lastUsedAgo: timeAgo(new Date(lastUsedAt), now) }] : [];
+    if (!app) return [];
+    const lastUsedAgo = timeAgo(new Date(lastUsedAt), now);
+    return [{ ...toListedApp(app), lastUsedAt, lastUsedAgo, onThisDevice: onThisDevice(appId) }];
   });
   const used = new Set(yourApps.map(({ id }) => id));
   return { yourApps, moreApps: apps.filter(({ id }) => !used.has(id)).map(toListedApp) };

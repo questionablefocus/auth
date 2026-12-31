@@ -1,12 +1,20 @@
 import type { DashboardApps, ListedApp, UsedApp } from "~/lib/dashboard.server";
 
-import { CARD } from "./card";
+import { CARD, SECONDARY_BUTTON } from "./card";
+import { CsrfField } from "./csrf-field";
 
 /**
- * "Your apps" (apps the account has signed in to, most recently used first) and, below it, "More from Questionable
- * Focus". Someone who hasn't signed in to any app yet sees only the second.
+ * "Your apps" (apps the account has signed in to, most recently used first, each with whether it's signed in on this
+ * device and a way to sign out of it) and, below it, "More from Questionable Focus". Someone who hasn't signed in to
+ * any app yet sees only the second.
  */
-export function DashboardAppLists({ yourApps, moreApps }: DashboardApps) {
+export function DashboardAppLists({
+  apps: { yourApps, moreApps },
+  csrfToken,
+}: {
+  apps: DashboardApps;
+  csrfToken: string;
+}) {
   return (
     <>
       {yourApps.length > 0 && (
@@ -14,6 +22,7 @@ export function DashboardAppLists({ yourApps, moreApps }: DashboardApps) {
           {yourApps.map((app) => (
             <AppListItem key={app.id} app={app}>
               <LastUsed app={app} />
+              <OnThisDevice app={app} csrfToken={csrfToken} />
             </AppListItem>
           ))}
         </AppList>
@@ -54,6 +63,39 @@ function AppListItem({ app, children }: { app: ListedApp; children?: React.React
       <p className="text-stone-700">{app.description}</p>
       {children}
     </li>
+  );
+}
+
+function OnThisDevice({ app, csrfToken }: { app: UsedApp; csrfToken: string }) {
+  if (app.onThisDevice === "signed-in") return <SignedInHere app={app} csrfToken={csrfToken} />;
+  if (app.onThisDevice === "signing-out") return <SigningOutNote app={app} />;
+  return null;
+}
+
+/** "Signed in on this device", and "Sign out of <app>", which posts to the dashboard (`/`). */
+function SignedInHere({ app, csrfToken }: { app: UsedApp; csrfToken: string }) {
+  return (
+    <form method="post" action="/?index" className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <CsrfField token={csrfToken} />
+      <input type="hidden" name="app" value={app.id} />
+      <p className="text-sm font-medium text-emerald-800">Signed in on this device</p>
+      <button type="submit" className={`h-10 px-4 text-sm ${SECONDARY_BUTTON}`}>
+        Sign out of {app.name}
+      </button>
+    </form>
+  );
+}
+
+/**
+ * For 15 minutes after "Sign out of <app>": honest that the app only finds out at its next check (PLAN 1.2), so it
+ * doesn't promise the app is signed out already.
+ */
+function SigningOutNote({ app }: { app: UsedApp }) {
+  return (
+    <output className="mt-3 block rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-700">
+      {app.name} will sign you out on this device within 15 minutes, so a tab that's already open may stay signed in
+      until then. You're still signed in here and to your other apps.
+    </output>
   );
 }
 

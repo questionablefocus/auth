@@ -1,6 +1,7 @@
 import type { User } from "@workos-inc/node";
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { createLocalJWKSet, type JWTPayload, jwtVerify } from "jose";
+import { expect } from "vitest";
 
 import { appSignInEnv } from "~/lib/app-sign-in-env.server";
 
@@ -48,6 +49,9 @@ export function tokenRequestFields(
 type AppClient = { id: string; secret: string } | null;
 
 const FAKE_APP_CLIENT: AppClient = { id: FAKE_APP.id, secret: FAKE_APP_SECRET };
+
+/** The invite-only fake app (app/apps.ts), which shares the fake app's client secret. */
+export const INVITE_ONLY_APP = { id: "fake-invite-only-app", secret: FAKE_APP_SECRET } as const;
 
 /** POSTs `fields` to /token, as `client`. */
 export async function postToToken(fields: Record<string, string>, client = FAKE_APP_CLIENT): Promise<Response> {
@@ -114,4 +118,33 @@ export async function postRefresh(refreshToken: string, client = FAKE_APP_CLIENT
 /** The app's server revoking a token at /revoke (RFC 7009), as `client`. */
 export async function postToRevoke(fields: Record<string, string>, client = FAKE_APP_CLIENT): Promise<Response> {
   return postAsApp("/revoke", fields, client);
+}
+
+/** Lists `user` among the accounts the invite-only fake app allows (Q1). */
+export async function grantInviteOnlyAccess(user: User): Promise<void> {
+  await env.CORE_DB.prepare(
+    `INSERT OR IGNORE INTO app_access (app_id, account_id, granted_at)
+     SELECT ?, id, ? FROM accounts WHERE workos_user_id = ?`,
+  )
+    .bind(INVITE_ONLY_APP.id, new Date().toISOString(), user.id)
+    .run();
+}
+
+/**
+ * Lets `user` use the invite-only fake app, signs in to it from `browser` (already signed in as them) and redeems the
+ * code as the app's server would. Returns its tokens.
+ */
+export async function tokensForInviteOnlyApp(browser: TestBrowser, user: User): Promise<TokenResponse> {
+  await grantInviteOnlyAccess(user);
+  const link = await appSignInLink({ client_id: INVITE_ONLY_APP.id });
+  const code = appCallback(await continueToApp(browser, link.url)).parameters.get("code") ?? "";
+  const response = await postToToken(tokenRequestFields(code, link), INVITE_ONLY_APP);
+  if (response.status !== 200) throw new Error(`/token answered ${response.status}`);
+  return response.json<TokenResponse>();
+}
+
+/** /token refusing a refresh token: the app is signed out (RFC 6749 5.2). */
+export async function expectInvalidGrant(response: Response): Promise<void> {
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ error: "invalid_grant" });
 }

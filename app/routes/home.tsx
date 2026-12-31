@@ -1,10 +1,13 @@
-import { data, Link } from "react-router";
+import { env } from "cloudflare:workers";
+import { data, Link, redirect } from "react-router";
 
+import { appEnvironmentFrom, findApp } from "~/apps";
 import { AccountSummary } from "~/components/account-summary";
-import { CARD } from "~/components/card";
+import { CARD, SECONDARY_BUTTON } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { DashboardAppLists } from "~/components/dashboard-apps";
-import { csrfTokenForForms } from "~/lib/csrf.server";
+import { signOutOfAppFromDashboard } from "~/lib/app-sessions.server";
+import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
 import { type DashboardApps, dashboardApps } from "~/lib/dashboard.server";
 import { type SignedInAccount, signedInSession } from "~/lib/sessions.server";
 
@@ -26,6 +29,23 @@ export async function loader({ request }: Route.LoaderArgs) {
   return data({ signedIn: { account: session.account, apps, csrfToken } }, { headers });
 }
 
+/**
+ * "Sign out of <app>": signs this browser out of one app, leaving the person signed in here and to their other apps,
+ * then shows the dashboard again, where the app's entry says it will sign them out within 15 minutes. Someone no
+ * longer signed in here just sees the page again.
+ */
+export async function action({ request }: Route.ActionArgs) {
+  const form = await request.formData();
+  await requireCsrfToken(request, form);
+  const session = await signedInSession(request);
+  if (!session) return redirect("/");
+  const appId = form.get("app");
+  const app = typeof appId === "string" ? findApp(appId, appEnvironmentFrom(env.APP_ENVIRONMENT)) : undefined;
+  if (!app) throw data("That isn't an app you can sign out of.", { status: 400 });
+  await signOutOfAppFromDashboard(app, session);
+  return redirect("/");
+}
+
 export default function Home({ loaderData: { signedIn } }: Route.ComponentProps) {
   return signedIn ? <AccountPage {...signedIn} /> : <SignedOutPage />;
 }
@@ -42,7 +62,7 @@ function AccountPage({
   return (
     <>
       <AccountSection account={account} csrfToken={csrfToken} />
-      <DashboardAppLists {...apps} />
+      <DashboardAppLists apps={apps} csrfToken={csrfToken} />
     </>
   );
 }
@@ -56,10 +76,7 @@ function AccountSection({ account, csrfToken }: { account: SignedInAccount; csrf
       <AccountSummary account={account} />
       <form method="post" action="/sign-out" className="mt-8">
         <CsrfField token={csrfToken} />
-        <button
-          type="submit"
-          className="h-11 rounded-lg border border-stone-300 bg-white px-5 font-medium hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
-        >
+        <button type="submit" className={`h-11 px-5 ${SECONDARY_BUTTON}`}>
           Sign out of all apps
         </button>
         <p className="mt-2 text-sm text-stone-600">

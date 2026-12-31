@@ -2,7 +2,13 @@ import { env } from "cloudflare:workers";
 
 import type { RegisteredApp } from "~/apps";
 
-import { confirmNextAppSignInAfterSigningOutOf, mayUseApp, recordAppUse } from "./app-sign-ins.server";
+import {
+  confirmNextAppSignInAfterSigningOutOf,
+  confirmNextSignInToApp,
+  mayUseApp,
+  recordAppUse,
+  retireUnredeemedCodes,
+} from "./app-sign-ins.server";
 import { liveSession, type SignedInSession } from "./sessions.server";
 import { isWellFormedToken, newToken, sealWithToken, sha256Hex, unsealWithToken } from "./tokens.server";
 import { isUlid, newUlid } from "./ulid.server";
@@ -81,6 +87,32 @@ export async function signOutOfAppWith(refreshToken: string, appId: string): Pro
     confirmNextAppSignInAfterSigningOutOf(appSessionId, appId),
     revokeAppSessionStatement(appSessionId, appId),
   ]);
+}
+
+/**
+ * Signs this browser out of `app` from the dashboard: revokes the app's app sessions that came from this auth session,
+ * not other apps' or other devices', uses up any code it hasn't redeemed yet, and marks the auth session so the next
+ * sign-in to `app` from this browser asks "Continue as …? / Not you?". The person stays signed in here. The app
+ * notices at its next refresh.
+ */
+export async function signOutOfAppFromDashboard(app: RegisteredApp, session: SignedInSession): Promise<void> {
+  await env.CORE_DB.batch([
+    confirmNextSignInToApp(session.sessionId, app.id),
+    retireUnredeemedCodes(session.sessionId, app.id),
+    env.CORE_DB.prepare(
+      "UPDATE app_sessions SET revoked_at = ? WHERE session_id = ? AND app_id = ? AND revoked_at IS NULL",
+    ).bind(new Date().toISOString(), session.sessionId, app.id),
+  ]);
+}
+
+/** The apps with a live app session (not revoked or expired) from the auth session `sessionId`. */
+export async function appsSignedInFrom(sessionId: string): Promise<Set<string>> {
+  const { results } = await env.CORE_DB.prepare(
+    "SELECT DISTINCT app_id AS appId FROM app_sessions WHERE session_id = ? AND revoked_at IS NULL AND expires_at > ?",
+  )
+    .bind(sessionId, new Date().toISOString())
+    .all<{ appId: string }>();
+  return new Set(results.map(({ appId }) => appId));
 }
 
 /** Revokes the app session `appId` started with an authorization code it has now replayed (RFC 6749 4.1.2). */
