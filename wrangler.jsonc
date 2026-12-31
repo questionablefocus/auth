@@ -18,8 +18,7 @@
   "routes": [{ "pattern": "auth.questionablefocus.com", "custom_domain": true }],
 
   // Set on the Worker with `wrangler secret put`, never in this file: a deploy fails while one of these is missing. With
-  // a `secrets` block, wrangler loads from .dev.vars only these names and the `vars` below, so anything local runs
-  // need from .dev.vars must be declared in one or the other.
+  // a `secrets` block, wrangler loads from .dev.vars only these names and the `vars` below (README, "Required secrets").
   "secrets": {
     "required": [
       // The WorkOS production environment's API key.
@@ -35,10 +34,10 @@
     "APP_ENVIRONMENT": "production",
     // The WorkOS production environment's client ID (not a secret).
     "WORKOS_CLIENT_ID": "client_01JPJHZNHG6T1B14HSB7RC681R",
-    // Empty means the real WorkOS API. Declared so .dev.vars can point it at the emulator.
+    // Empty means the real WorkOS API. Local runs point it at the emulator.
     "WORKOS_API_URL": "",
-    // The fake app's client secret, for the end-to-end tests and local runs only: the fake app is registered in
-    // development alone (app/apps.ts). Always empty here, and declared only so .dev.vars can set it.
+    // The fake app's client secret, for local runs and the end-to-end tests only (the fake app is registered in
+    // development alone, app/apps.ts). Always empty here.
     "FAKE_APP_CLIENT_SECRET": "",
   },
   // POST /sign-in, /authorize, /callback/workos, POST /check-email, POST /token and /userinfo: at most 60 requests a

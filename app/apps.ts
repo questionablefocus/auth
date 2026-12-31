@@ -34,8 +34,11 @@ export interface RegisteredUrls {
   development: RegExp[];
 }
 
-/** The Worker secrets holding apps' client secrets, each set once its app starts signing in. */
-export type ClientSecretName = "HIKING_CLIENT_SECRET" | "DAILIES_CLIENT_SECRET" | "FAKE_APP_CLIENT_SECRET";
+/**
+ * The Worker secrets holding apps' client secrets: the `*_CLIENT_SECRET` names `wrangler.jsonc` declares (`wrangler
+ * types` writes them into `Env`), so an app can't name one the Worker config doesn't have.
+ */
+export type ClientSecretName = Extract<keyof Env, `${string}_CLIENT_SECRET`>;
 
 /** Any port on localhost, for an app running locally (development and tests only). */
 const LOCAL_CALLBACK = /^http:\/\/localhost:\d{1,5}\/auth\/callback$/;
