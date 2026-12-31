@@ -5,7 +5,7 @@ import { expect } from "vitest";
 // oxlint-disable-next-line no-restricted-imports
 import { stepAfterRefusedSignIn } from "~/lib/workos-sign-in.server";
 
-import { TEST_ORIGIN, type TestBrowser } from "./browser";
+import { hiddenFieldValue, TEST_ORIGIN, type TestBrowser } from "./browser";
 import type { SignInProvider } from "./sign-in";
 import { emailVerificationRequiredFor, seedWorkOSUser } from "./workos-emulator";
 
@@ -42,4 +42,23 @@ export async function leaveBrowserAtCheckEmail(
   expect(step).toMatchObject({ redirectTo: "/check-email" });
   browser.acceptCookies(step.cookies);
   return { user, code };
+}
+
+/** Submits `code` on "Check your email", as the person typing it would. */
+export async function submitEmailedCode(browser: TestBrowser, code: string): Promise<Response> {
+  const csrf = await hiddenFieldValue(await browser.get("/check-email"), "csrf");
+  return browser.post("/check-email", { csrf, code });
+}
+
+/** A well-formed code that isn't `code`. */
+export function wrongCodeFor(code: string): string {
+  return code === "000000" ? "111111" : "000000";
+}
+
+/** Submits wrong codes until WorkOS won't take any more (three tries), so even the right code is then refused. */
+export async function useUpWorkOSTries(browser: TestBrowser, code: string): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // oxlint-disable-next-line no-await-in-loop -- each try follows the last, as a person's would
+    await submitEmailedCode(browser, wrongCodeFor(code));
+  }
 }
