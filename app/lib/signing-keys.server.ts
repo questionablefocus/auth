@@ -45,7 +45,7 @@ let loaded: { setting: string; signer: Promise<JwtSigner | null> } | undefined;
 /**
  * The signer for `ID_TOKEN_SIGNING_KEYS`: a JWK Set of private P-256 keys, each with a unique `kid`. The first signs;
  * all are published, so a new key can be published before it signs and an old one kept until its tokens expire. Null
- * while the secret isn't set (production until A5) or can't be used, which is logged without the secret. Loaded once
+ * while the secret isn't set or can't be used, which is logged without the secret. Loaded once
  * per isolate for each value of the secret.
  */
 export async function jwtSigner(): Promise<JwtSigner | null> {

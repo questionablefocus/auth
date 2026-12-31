@@ -10,7 +10,7 @@ Built:
 
 - Sign in and sign up with Google or Microsoft on our own page (`/sign-in`), through WorkOS. The first sign-in creates the Questionable Focus account
 - An account page at `/` (name, email, picture, "Sign out of all apps") for signed-in people, and a short explanation with a link to sign in for everyone else. Kept out of search results for now
-- Friendly pages when a sign-in doesn't finish: cancelled, the provider's error, an expired or mismatched sign-in, WorkOS unavailable. In production, until WorkOS production is set up (PLAN A5), sign-in says it isn't available yet
+- Friendly pages when a sign-in doesn't finish: cancelled, the provider's error, an expired or mismatched sign-in, WorkOS unavailable. Where WorkOS isn't set up (no `WORKOS_API_KEY`), sign-in says it isn't available yet
 - A rare "Confirm this is your email" step (`/check-email`) for when WorkOS can't confirm a person owns their inbox, for example the first time they sign in with a second provider: they enter the code WorkOS emailed them, once, to finish signing in
 - Signing in to an app (OIDC-shaped authorization code + PKCE): `/authorize` checks the app and its callback against the app registry, sends a signed-out person through sign-in and back, checks the account may use the app, asks "Continue to <app> as …" the first time an account uses an app (silent after, with "Not you?" to switch account), and returns to the app's callback with a one-time code, which the app's server exchanges at `/token` for a signed ID token (ES256, checked against `/.well-known/jwks.json`) and an access token for `/userinfo`. `/.well-known/openid-configuration` describes it all for OIDC client libraries
 - Apps staying signed in: each app sign-in gets a refresh token (30 days from its last use), which the app's server exchanges at `/token` for new tokens. Every refresh replaces the refresh token and checks again that the account exists, the person hasn't signed out here, and the app still allows them. Reusing an old refresh token signs that app session out
@@ -52,7 +52,7 @@ Code layout: `app/` is the React Router app (routes in `app/routes.ts`, server-o
 
 | Variable | Production | Tests and local development |
 |---|---|---|
-| `WORKOS_API_KEY` | Secret, set with A5 (WorkOS production isn't activated yet) | `sk_test_default`, the emulator's key |
+| `WORKOS_API_KEY` | Required secret: the WorkOS production environment's API key | `sk_test_default`, the emulator's key |
 | `WORKOS_CLIENT_ID` | `vars` in `wrangler.jsonc`: the production client | Any value: the emulator accepts every client ID |
 | `WORKOS_API_URL` | Empty in `vars`: the real API | The [WorkOS emulator](https://github.com/workos/emulate), e.g. `http://localhost:4100` |
 
@@ -62,12 +62,14 @@ The SDK's `workerd` export uses `fetch` and Web Crypto and imports no `node:` mo
 
 **Signing in to an app.** The app registry (`app/apps.ts`) is code: each app's ID (the OAuth `client_id`), name, home URL, access (`open` or `invite_only`), callbacks and post-logout redirects (its home page) per environment and the name of the secret holding its client secret. `APP_ENVIRONMENT` picks the environment: production accepts only exact `https://` callbacks, previews only the app's own `https://pr-<number>-<app>.questionable-focus.workers.dev/auth/callback`, and development (local runs and the tests) only `http://localhost:<port>/auth/callback`; anything but `preview` or `development` counts as production. Registered: `hiking` and `dailies`, plus `fake-app` and `fake-invite-only-app` in development only. `/authorize` checks the app and callback before anything else, so it never redirects anywhere unregistered. A signed-out person's request rides in the sign-in page's URL and then in their `pending_sign_ins` row, and the finished sign-in goes back to `/authorize` with it. Continuing records the app in `app_usage` and issues a one-time code (stored hashed, 60 seconds) in `authorization_codes`. At `/token` the app authenticates with the secret named in the registry, and the code is taken once, in one atomic update, then checked against the app, callback and PKCE verifier and the auth session it was issued in. Tokens are signed with Web Crypto (`app/lib/signing-keys.server.ts`, `app/lib/app-tokens.server.ts`). The ID token carries `iss` (this origin), `sub` (the account ID), `aud` (the app ID), `iat`, `exp` (5 minutes), and `nonce`, `email`, `email_verified`, `name` and `picture` (each when there is one). The access token is an RFC 9068 JWT (`typ: at+jwt`, `aud` this origin, with the app's `client_id` and the auth session's `sid`), good at `/userinfo` for 5 minutes while that session is live. Nothing is stored for either. The code also starts an app session (`app_sessions`) with a refresh token, `<app session ID>.<secret>`, stored hashed. A refresh takes the current token in one atomic update, replaces it and extends the session to 30 days from now, then checks the account, its auth session and app access again (`app/lib/app-sessions.server.ts`, `app/lib/token-exchange.server.ts`). Any older token from the same app session revokes it, except the one just replaced presented again within 30 seconds, which gets the same new token (kept encrypted under a key derived from the old token). `/revoke` revokes the app session and marks its auth session (`sessions.confirm_next_app_sign_in`) so the next `/authorize` shows the Continue page; continuing clears it. Revoking an auth session revokes its app sessions in the same write (a trigger, migration 0006).
 
-**Secrets for app sign-in**, none of them set in production yet, where the endpoints that need them fail closed:
+**Secrets for app sign-in**, set in production. Wherever one is missing or empty (in development, say), the endpoints that need it fail closed:
 
 | Secret | What it is | Tests and local development |
 |---|---|---|
-| `ID_TOKEN_SIGNING_KEYS` | A JWK Set of private ES256 (P-256) keys, each with a `kid`. The first signs; all are published, so keys can be rotated. Set with A5, with a newly made key | Test keys in `vitest.config.ts` and `.dev.vars.example`, refused outside development |
-| `HIKING_CLIENT_SECRET`, `DAILIES_CLIENT_SECRET` | Each app's client secret, as named in `app/apps.ts`. Set when the app starts signing in (A7, A8) | `FAKE_APP_CLIENT_SECRET`, in `vitest.config.ts` and `.dev.vars.example` |
+| `ID_TOKEN_SIGNING_KEYS` | A JWK Set of private ES256 (P-256) keys, each with a `kid`. The first signs; all are published, so keys can be rotated. Production's is its own, newly made key | Test keys in `vitest.config.ts` and `.dev.vars.example`, refused outside development |
+| `HIKING_CLIENT_SECRET`, `DAILIES_CLIENT_SECRET` | Each app's client secret, as named in `app/apps.ts`, the same value as on the app's own Worker | `FAKE_APP_CLIENT_SECRET`, in `vitest.config.ts` and `.dev.vars.example`. Empty in `.dev.vars.example`: set one to run that app against a local auth service |
+
+**Required secrets.** `wrangler.jsonc` lists `WORKOS_API_KEY`, `ID_TOKEN_SIGNING_KEYS`, `HIKING_CLIENT_SECRET` and `DAILIES_CLIENT_SECRET` in `secrets.required`, so a deploy fails if one of them isn't set on the Worker. Set them with `pnpm exec wrangler secret put <NAME>`, never in the repo; `wrangler secret list` shows which are set. Because of that `secrets` block, wrangler loads from `.dev.vars` only the required secrets and the names in `vars`, and silently ignores any other. So `FAKE_APP_CLIENT_SECRET`, which only local runs and the end-to-end tests use, is declared as an empty var (the fake app isn't registered in production anyway), and a new name that local runs need must be declared too. A required secret missing from `.dev.vars` only gets a warning.
 
 **Data.** One D1 database, bound as `CORE_DB`: `auth-core` in production and `auth-preview-core` for PR previews (declared in `wrangler.jsonc`'s `previews` block, ready for when previews are set up). Tables: `accounts`, `pending_sign_ins`, `sessions`, `app_usage`, `app_access`, `authorization_codes` and `app_sessions` (PLAN 1.5). IDs are ULIDs, times ISO 8601 UTC strings, and session tokens, sign-in tokens, states, authorization codes and refresh tokens are stored as SHA-256 hashes.
 
@@ -118,7 +120,7 @@ Other apps can use any OIDC client library instead, pointed at `https://auth.que
 
 ### Running locally against WorkOS staging
 
-Staging is the real WorkOS, with Google's and Microsoft's sign-in pages. Set `.dev.vars` to:
+Staging is the real WorkOS, with Google's and Microsoft's sign-in pages. Start from `.dev.vars.example`, and change these:
 
 ```
 WORKOS_API_KEY=<the staging API key, from the WorkOS dashboard>

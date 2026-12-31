@@ -11,9 +11,15 @@ APP_ENVIRONMENT=development
 
 # Local development and the end-to-end tests: an ID-token signing key made for them, used nowhere else (a JWK Set of
 # private ES256 keys; the first signs). It only works in development: outside it, keys from this repo are refused.
-# Production's own comes with PLAN A5.
+# Production has its own, set as a Worker secret.
 ID_TOKEN_SIGNING_KEYS={"keys":[{"kty":"EC","crv":"P-256","x":"7Dsmgd3BScMgf6VMmtwqhq48TIOzcWlWWiqW7tjJcF0","y":"Dn-6tnNORUX687IV93GsfJeS_dbCVjFn__MJNN3SyoY","d":"7VfFbz_qD-m_WLFXP8pKuXjGHfCAkwTGlZNGbBjTCG8","kid":"local-development","alg":"ES256"}]}
 
 # The fake app's client secret (app/apps.ts registers fake-app in development only), for the end-to-end tests'
 # e2e/fake-app/server.ts and for trying /token locally.
 FAKE_APP_CLIENT_SECRET=fake-app-secret-for-tests-only-never-deployed
+
+# Hiking's and dailies' client secrets, empty so they can't sign in locally. To run an app against this local auth
+# service, set its secret here and the same value in the app's .dev.vars (docs/integrating-an-app.md, "Local
+# development"). Listed because wrangler.jsonc requires them, and warns about a missing one.
+HIKING_CLIENT_SECRET=
+DAILIES_CLIENT_SECRET=

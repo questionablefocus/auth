@@ -47,7 +47,7 @@ export function respondToSignInStep(step: SignInStep) {
 /**
  * Starts signing in with a provider: records the sign-in against this browser and sends it to the provider, through
  * WorkOS, with the cookie that binds the sign-in to it. Signing in finishes with the app sign-in `appSignInQuery`, if
- * it came from one. Fails closed where WorkOS isn't set up (production until A5).
+ * it came from one. Fails closed where WorkOS isn't set up.
  */
 export async function startWorkOSSignIn(
   request: Request,
