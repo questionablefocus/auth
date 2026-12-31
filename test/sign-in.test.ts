@@ -1,11 +1,8 @@
-import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import { createWorkOSClient } from "~/lib/workos.server";
 
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
 import { pressContinueWith, requireRedirect, signIn, signInAtWorkOS } from "./support/sign-in";
-import { seedWorkOSUser } from "./support/workos-emulator";
+import { activeWorkOSSessionsOf, seedWorkOSUser, updateWorkOSUser } from "./support/workos-emulator";
 
 const SESSION_COOKIE = "__Host-qf_session";
 const SIGN_IN_COOKIE = "__Host-qf_sign_in";
@@ -37,7 +34,7 @@ describe("signing in with Google or Microsoft", () => {
     const grace = await seedWorkOSUser({ email: "grace@example.com", firstName: "Grace", lastName: "Brewster" });
     const laptop = new TestBrowser();
     await signIn(laptop, grace, "microsoft");
-    await createWorkOSClient(env).userManagement.updateUser({ userId: grace.id, lastName: "Hopper" });
+    await updateWorkOSUser({ userId: grace.id, lastName: "Hopper" });
     const phone = new TestBrowser();
 
     await signIn(phone, grace, "microsoft");
@@ -46,8 +43,6 @@ describe("signing in with Google or Microsoft", () => {
     expect(phone.cookie(SESSION_COOKIE)).not.toBe(laptop.cookie(SESSION_COOKIE));
     expect(await pageText(await phone.get("/"))).toContain("Grace Hopper");
     expect(await pageText(await laptop.get("/"))).toContain("Grace Hopper");
-    const accounts = await env.CORE_DB.prepare("SELECT id FROM accounts WHERE workos_user_id = ?").bind(grace.id).all();
-    expect(accounts.results).toHaveLength(1);
   });
 
   it("starts a new session when signing in again after signing out", async () => {
@@ -142,7 +137,7 @@ describe("signing out", () => {
     const ada = await seedWorkOSUser({ email: "ada@example.com" });
     await signIn(browser, ada);
     const session = browser.cookie(SESSION_COOKIE) ?? "";
-    expect(await activeWorkOSSessionsOf(ada.id)).toHaveLength(1);
+    expect(await activeWorkOSSessionsOf(ada)).toHaveLength(1);
 
     const signOut = await signOutOf(browser);
 
@@ -155,7 +150,7 @@ describe("signing out", () => {
     const page = await pageText(await browserReplayingTheCookie.get("/"));
     expect(page).not.toContain("Your account");
     expect(page).toContain("Sign in");
-    await vi.waitFor(async () => expect(await activeWorkOSSessionsOf(ada.id)).toHaveLength(0));
+    await vi.waitFor(async () => expect(await activeWorkOSSessionsOf(ada)).toHaveLength(0));
   });
 });
 
@@ -217,9 +212,4 @@ async function csrfTokenOf(browser: TestBrowser): Promise<string> {
 async function signOutOf(browser: TestBrowser): Promise<Response> {
   const csrf = await hiddenFieldValue(await browser.get("/"), "csrf");
   return browser.post("/sign-out", { csrf });
-}
-
-async function activeWorkOSSessionsOf(workosUserId: string) {
-  const sessions = await createWorkOSClient(env).userManagement.listSessions(workosUserId);
-  return sessions.data.filter((workosSession) => workosSession.status === "active");
 }

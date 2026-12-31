@@ -1,9 +1,10 @@
 import type { User } from "@workos-inc/node";
-import { env, exports } from "cloudflare:workers";
+import { exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { appCallback, appSignInLink, continueToApp, FAKE_APP } from "./support/app-sign-in";
 import { TEST_ORIGIN, TestBrowser, hiddenFieldValue } from "./support/browser";
+import { type WorkerSettingChanges, withWorkerSettings, workerSetting } from "./support/env";
 import { signIn } from "./support/sign-in";
 import {
   codeForFakeApp,
@@ -19,14 +20,8 @@ import {
 } from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
-/** The Worker reads `env` on every request, so changing it here changes what the Worker sees. */
-const workerEnv: { APP_ENVIRONMENT: string; FAKE_APP_CLIENT_SECRET: string; ID_TOKEN_SIGNING_KEYS: string } = env;
-const { APP_ENVIRONMENT, FAKE_APP_CLIENT_SECRET, ID_TOKEN_SIGNING_KEYS } = workerEnv;
-const SETTINGS = { APP_ENVIRONMENT, FAKE_APP_CLIENT_SECRET, ID_TOKEN_SIGNING_KEYS };
-
 afterEach(() => {
   vi.useRealTimers();
-  Object.assign(workerEnv, SETTINGS);
 });
 
 describe("exchanging a code at /token", () => {
@@ -216,17 +211,20 @@ describe("client authentication at /token", () => {
 
   it("knows no fake app in production", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
-    Object.assign(workerEnv, { APP_ENVIRONMENT: "production" });
 
-    await expectRefused(await postToToken(tokenRequestFields(code, link)), 401, "invalid_client");
+    const refused = await withWorkerSettings({ APP_ENVIRONMENT: "production" }, () =>
+      postToToken(tokenRequestFields(code, link)),
+    );
+
+    await expectRefused(refused, 401, "invalid_client");
   });
 
   it("fails closed for an app whose client secret isn't set, keeping the code for when it is", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
-    Object.assign(workerEnv, { FAKE_APP_CLIENT_SECRET: "" });
 
-    const refused = await postToToken(tokenRequestFields(code, link));
-    Object.assign(workerEnv, SETTINGS);
+    const refused = await withWorkerSettings({ FAKE_APP_CLIENT_SECRET: "" }, () =>
+      postToToken(tokenRequestFields(code, link)),
+    );
 
     await expectRefused(refused, 503, "server_error");
     expect((await postToToken(tokenRequestFields(code, link))).status).toBe(200);
@@ -437,12 +435,12 @@ describe("signing keys", () => {
 
   it("fail closed when none is set: no keys published, no-store cache header, and no tokens issued", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
-    Object.assign(workerEnv, { ID_TOKEN_SIGNING_KEYS: "" });
 
-    const jwksResponse = await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`);
+    const { jwksResponse, refused } = await withWorkerSettings({ ID_TOKEN_SIGNING_KEYS: "" }, async () => ({
+      jwksResponse: await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`),
+      refused: await postToToken(tokenRequestFields(code, link)),
+    }));
     const jwks = await jwksResponse.json();
-    const refused = await postToToken(tokenRequestFields(code, link));
-    Object.assign(workerEnv, SETTINGS);
 
     expect(jwksResponse.headers.get("Cache-Control")).toBe("no-store");
     expect(jwks).toEqual({ keys: [] });
@@ -451,28 +449,23 @@ describe("signing keys", () => {
   });
 
   it("refuse the repo's example keys outside development, even with a renamed kid", async () => {
-    const renamed = JSON.parse(ID_TOKEN_SIGNING_KEYS) as { keys: Record<string, unknown>[] };
+    const renamed = testSigningKeys();
     for (const [index, key] of renamed.keys.entries()) key.kid = `prod-2026-${index}`;
-    Object.assign(workerEnv, { APP_ENVIRONMENT: "production", ID_TOKEN_SIGNING_KEYS: JSON.stringify(renamed) });
 
-    const jwks = await (await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)).json();
+    const jwks = await jwksWith({ APP_ENVIRONMENT: "production", ID_TOKEN_SIGNING_KEYS: JSON.stringify(renamed) });
 
     expect(jwks).toEqual({ keys: [] });
   });
 
   it("fail closed when the secret can't be used or declares a non-ES256 alg or non-sig use", async () => {
-    const badAlg = JSON.parse(ID_TOKEN_SIGNING_KEYS) as { keys: Record<string, unknown>[] };
+    const badAlg = testSigningKeys();
     if (badAlg.keys[0]) badAlg.keys[0].alg = "RS256";
-    Object.assign(workerEnv, { ID_TOKEN_SIGNING_KEYS: JSON.stringify(badAlg) });
-    const badAlgJwks = await (await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)).json();
-
-    const badUse = JSON.parse(ID_TOKEN_SIGNING_KEYS) as { keys: Record<string, unknown>[] };
+    const badUse = testSigningKeys();
     if (badUse.keys[0]) badUse.keys[0].use = "enc";
-    Object.assign(workerEnv, { ID_TOKEN_SIGNING_KEYS: JSON.stringify(badUse) });
-    const badUseJwks = await (await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)).json();
 
-    Object.assign(workerEnv, { ID_TOKEN_SIGNING_KEYS: '{"keys":[{"kty":"EC","kid":"half-a-key"}]}' });
-    const halfKeyJwks = await (await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)).json();
+    const badAlgJwks = await jwksWith({ ID_TOKEN_SIGNING_KEYS: JSON.stringify(badAlg) });
+    const badUseJwks = await jwksWith({ ID_TOKEN_SIGNING_KEYS: JSON.stringify(badUse) });
+    const halfKeyJwks = await jwksWith({ ID_TOKEN_SIGNING_KEYS: '{"keys":[{"kty":"EC","kid":"half-a-key"}]}' });
 
     expect([badAlgJwks, badUseJwks, halfKeyJwks]).toEqual([{ keys: [] }, { keys: [] }, { keys: [] }]);
   });
@@ -502,6 +495,18 @@ describe("OpenID discovery", () => {
     });
   });
 });
+
+/** The test signing keys vitest.config.ts gives the Worker, as a copy to change. */
+function testSigningKeys(): { keys: Record<string, unknown>[] } {
+  return JSON.parse(workerSetting("ID_TOKEN_SIGNING_KEYS")) as { keys: Record<string, unknown>[] };
+}
+
+/** The keys the Worker publishes with its settings changed. */
+async function jwksWith(settings: WorkerSettingChanges): Promise<unknown> {
+  return withWorkerSettings(settings, async () =>
+    (await exports.default.fetch(`${TEST_ORIGIN}/.well-known/jwks.json`)).json(),
+  );
+}
 
 /** POSTs nothing to /token from `sender`'s IP address. */
 function sendFrom(sender: string) {

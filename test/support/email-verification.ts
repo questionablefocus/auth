@@ -1,21 +1,23 @@
 import { type User } from "@workos-inc/node";
-import { env } from "cloudflare:workers";
 import { expect } from "vitest";
 
-import type { SignInProvider } from "~/lib/sign-in-providers";
+// The one place the tests reach into the app: see leaveBrowserAtCheckEmail.
+// oxlint-disable-next-line no-restricted-imports
 import { stepAfterRefusedSignIn } from "~/lib/workos-sign-in.server";
-import { createWorkOSClient } from "~/lib/workos.server";
 
 import { TEST_ORIGIN, type TestBrowser } from "./browser";
-import { seedWorkOSUser } from "./workos-emulator";
+import type { SignInProvider } from "./sign-in";
+import { emailVerificationRequiredFor, seedWorkOSUser } from "./workos-emulator";
 
 /**
  * Leaves `browser` at "Check your email", as if WorkOS had answered its sign-in with `email_verification_required`.
  * Returns the person and the code WorkOS emailed them.
  *
  * In production that answer comes from `authenticateWithCode` at /callback/workos. The emulator only gives it to
- * password sign-ins, so this takes the emulator's real answer to one and hands it to the step the callback takes
- * (which records the paused sign-in and sets its cookie). Only the callback's `catch` around the exchange isn't run.
+ * password sign-ins (never to the code exchange, even for an unverified user), so this takes the emulator's real
+ * answer to one and hands it to the step the callback takes (which records the paused sign-in and sets its cookie).
+ * Only the callback's `catch` around the exchange isn't run. A proxy in front of the emulator, answering the code
+ * exchange with a password sign-in's refusal, could avoid this import, but it would rewrite WorkOS's answers.
  * `appSignInUrl` is the /authorize link the sign-in started from, if it started from an app.
  */
 export async function leaveBrowserAtCheckEmail(
@@ -23,18 +25,12 @@ export async function leaveBrowserAtCheckEmail(
   provider: SignInProvider = "microsoft",
   appSignInUrl?: string,
 ): Promise<{ user: User; code: string }> {
-  const workos = createWorkOSClient(env).userManagement;
   const password = crypto.randomUUID();
   const user = await seedWorkOSUser({ email: "katherine@example.com", firstName: "Katherine", password });
-  const emailVerificationRequired = await workos.authenticateWithPassword({ email: user.email, password }).then(
-    () => {
-      throw new Error("The emulator signed in an unverified user without emailing a code");
-    },
-    (error: unknown) => error,
-  );
+  const { refusal, code } = await emailVerificationRequiredFor(user.email, password);
 
   const step = await stepAfterRefusedSignIn(
-    emailVerificationRequired,
+    refusal,
     {
       provider,
       codeVerifier: "not used",
@@ -45,10 +41,5 @@ export async function leaveBrowserAtCheckEmail(
 
   expect(step).toMatchObject({ redirectTo: "/check-email" });
   browser.acceptCookies(step.cookies);
-  return { user, code: await codeEmailedTo(emailVerificationRequired) };
-}
-
-async function codeEmailedTo(emailVerificationRequired: unknown): Promise<string> {
-  const { rawData } = emailVerificationRequired as { rawData: { email_verification_id: string } };
-  return (await createWorkOSClient(env).userManagement.getEmailVerification(rawData.email_verification_id)).code;
+  return { user, code };
 }

@@ -1,18 +1,12 @@
-import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import type { WorkOSEnv } from "~/lib/workos.server";
 
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
 import { leaveBrowserAtCheckEmail } from "./support/email-verification";
+import { withWorkerSettings } from "./support/env";
 import { requireRedirect } from "./support/sign-in";
-
-const workosEnv: WorkOSEnv = env;
-const WORKOS_API_URL = workosEnv.WORKOS_API_URL;
 
 afterEach(() => {
   vi.useRealTimers();
-  Object.assign(workosEnv, { WORKOS_API_URL });
 });
 
 describe('"Check your email", when WorkOS asks a person to prove their email address', () => {
@@ -83,10 +77,10 @@ describe('"Check your email", when WorkOS asks a person to prove their email add
     const browser = new TestBrowser();
     const { code } = await leaveBrowserAtCheckEmail(browser);
     const csrf = await hiddenFieldValue(await browser.get("/check-email"), "csrf");
-    Object.assign(workosEnv, { WORKOS_API_URL: "http://127.0.0.1:1" });
 
-    const unreachable = await browser.post("/check-email", { csrf, code });
-    Object.assign(workosEnv, { WORKOS_API_URL });
+    const unreachable = await withWorkerSettings({ WORKOS_API_URL: "http://127.0.0.1:1" }, () =>
+      browser.post("/check-email", { csrf, code }),
+    );
     const retried = await submitCode(browser, code);
 
     expect(unreachable.status).toBe(503);

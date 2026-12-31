@@ -1,9 +1,7 @@
 import type { User } from "@workos-inc/node";
 
-import type { SignInProvider } from "~/lib/sign-in-providers";
-
 import { hiddenFieldValue, type TestBrowser } from "./browser";
-import { pressContinueWith, requireRedirect, signInAtWorkOS } from "./sign-in";
+import { pressContinueWith, requireRedirect, type SignInProvider, signInAtWorkOS } from "./sign-in";
 
 /** The fake app the tests sign in to, registered in development only (app/apps.ts), running on localhost. */
 export const FAKE_APP = { id: "fake-app", callback: "http://localhost:8788/auth/callback" } as const;

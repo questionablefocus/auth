@@ -1,17 +1,9 @@
-import { env } from "cloudflare:workers";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { appSignInLink } from "./support/app-sign-in";
 import { pageText, TestBrowser } from "./support/browser";
+import { withWorkerSettings } from "./support/env";
 import { requireRedirect } from "./support/sign-in";
-
-/** The Worker reads `env` on every request, so changing it here changes which registry the Worker uses. */
-const workerEnv: { APP_ENVIRONMENT: string } = env;
-const APP_ENVIRONMENT = workerEnv.APP_ENVIRONMENT;
-
-afterEach(() => {
-  Object.assign(workerEnv, { APP_ENVIRONMENT });
-});
 
 const HIKING_PRODUCTION = "https://hiking.questionablefocus.com/auth/callback";
 const HIKING_PREVIEW = "https://pr-42-hiking.questionable-focus.workers.dev/auth/callback";
@@ -24,11 +16,9 @@ describe("which callbacks each environment accepts", () => {
     ["preview", "an app's own PR preview", "hiking", HIKING_PREVIEW],
     ["development", "localhost", "hiking", HIKING_LOCAL],
   ])("%s accepts %s", async (environment, _, clientId, callback) => {
-    Object.assign(workerEnv, { APP_ENVIRONMENT: environment });
+    const link = await appSignInLink({ client_id: clientId, redirect_uri: callback });
 
-    const response = await new TestBrowser().get(
-      (await appSignInLink({ client_id: clientId, redirect_uri: callback })).url,
-    );
+    const response = await withWorkerSettings({ APP_ENVIRONMENT: environment }, () => new TestBrowser().get(link.url));
 
     expect(requireRedirect(response)).toMatch(/^\/sign-in\?/);
   });
@@ -64,11 +54,9 @@ describe("which callbacks each environment accepts", () => {
     ["development", "a port with a leading zero", "hiking", "http://localhost:05173/auth/callback"],
     ["development", "a port that doesn't exist", "hiking", "http://localhost:99999/auth/callback"],
   ])("%s refuses %s", async (environment, _, clientId, callback) => {
-    Object.assign(workerEnv, { APP_ENVIRONMENT: environment });
+    const link = await appSignInLink({ client_id: clientId, redirect_uri: callback });
 
-    const response = await new TestBrowser().get(
-      (await appSignInLink({ client_id: clientId, redirect_uri: callback })).url,
-    );
+    const response = await withWorkerSettings({ APP_ENVIRONMENT: environment }, () => new TestBrowser().get(link.url));
 
     expect(response.status).toBe(400);
     expect(response.headers.get("Location")).toBeNull();
@@ -86,9 +74,9 @@ describe("which post-logout return addresses each environment accepts", () => {
     ["preview", "an app's own PR preview", "hiking", HIKING_PREVIEW_HOME],
     ["development", "localhost", "hiking", "http://localhost:5173/"],
   ])("%s accepts %s", async (environment, _, clientId, returnTo) => {
-    Object.assign(workerEnv, { APP_ENVIRONMENT: environment });
-
-    const response = await new TestBrowser().get(signOutLink(clientId, returnTo));
+    const response = await withWorkerSettings({ APP_ENVIRONMENT: environment }, () =>
+      new TestBrowser().get(signOutLink(clientId, returnTo)),
+    );
 
     expect(requireRedirect(response)).toBe(returnTo);
   });
@@ -106,9 +94,9 @@ describe("which post-logout return addresses each environment accepts", () => {
     ["development", "port 0", "hiking", "http://localhost:0/"],
     ["development", "a port with a leading zero", "hiking", "http://localhost:05173/"],
   ])("%s refuses %s", async (environment, _, clientId, returnTo) => {
-    Object.assign(workerEnv, { APP_ENVIRONMENT: environment });
-
-    const response = await new TestBrowser().get(signOutLink(clientId, returnTo));
+    const response = await withWorkerSettings({ APP_ENVIRONMENT: environment }, () =>
+      new TestBrowser().get(signOutLink(clientId, returnTo)),
+    );
 
     expect(response.status).toBe(400);
     expect(response.headers.get("Location")).toBeNull();

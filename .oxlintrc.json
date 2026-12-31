@@ -29,6 +29,24 @@
       "rules": { "vitest/expect-expect": ["error", { "assertFunctionNames": ["expect", "expect*"] }] }
     },
     {
+      "files": ["test/**", "e2e/**"],
+      // Outside-in: tests drive the service over HTTP and the WorkOS emulator, never the app's own modules.
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          // A regex: oxlint's gitignore-style `group` doesn't match `~/*`. Relative imports of app/ and workers/ too.
+          {
+            "patterns": [
+              {
+                "regex": "^(~|(\\.\\./)+(app|workers))/",
+                "message": "Test through HTTP (PLAN 1.7), not the app's modules."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["*.config.ts", "e2e/**", "scripts/**", "test/global-setup.ts", "test/fake-issuer-setup.ts"],
       "env": { "node": true }
     }

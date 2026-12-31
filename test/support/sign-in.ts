@@ -1,10 +1,11 @@
 import type { User } from "@workos-inc/node";
 
-import type { SignInProvider } from "~/lib/sign-in-providers";
-
 import { hiddenFieldValue, TEST_ORIGIN, type TestBrowser } from "./browser";
 
 const WORKOS_CALLBACK = `${TEST_ORIGIN}/callback/workos`;
+
+/** The providers on the sign-in page, by the value their "Continue with …" button posts. */
+export type SignInProvider = "google" | "microsoft";
 
 /**
  * Opens the sign-in page (at `signInPath`, which may carry an app sign-in) and presses "Continue with …". Returns the
