@@ -15,7 +15,7 @@ afterEach(() => {
   Object.assign(workosEnv, WORKOS_SETTINGS);
 });
 
-describe("sign-in without WorkOS set up, as production is until PLAN A5", () => {
+describe("sign-in without WorkOS set up", () => {
   it("shows the sign-in page, but says sign-in isn't available yet rather than failing", async () => {
     Object.assign(workosEnv, { WORKOS_API_KEY: "" });
     const browser = new TestBrowser();

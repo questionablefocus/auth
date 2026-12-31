@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import type { ClientSecretName } from "~/apps";
 
 /**
- * The Worker env that signing in to apps reads. The secrets are optional: production has none until PLAN A5 onwards,
+ * The Worker env that signing in to apps reads. The secrets are optional: a local run or test may leave one unset,
  * and whatever needs one fails closed without it.
  */
 export type AppSignInEnv = { APP_ENVIRONMENT: string; ID_TOKEN_SIGNING_KEYS?: string } & Partial<

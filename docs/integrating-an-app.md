@@ -30,7 +30,7 @@ The app needs two settings: the auth service's origin, `AUTH_ISSUER`, which isn'
 
 ### Until go-live
 
-Sign-in stays off in production until the auth service's production is live (its PLAN, A5), but local runs and tests need it on. Two wrangler rules shape how, for an app with a `secrets` block in `wrangler.jsonc` (hiking and dailies have one, for `secrets.required`):
+Sign-in stays off in production until go-live (below), but local runs and tests need it on. Two wrangler rules shape how, for an app with a `secrets` block in `wrangler.jsonc` (hiking and dailies have one, for `secrets.required`):
 
 - The client secret can't go in `secrets.required` yet: a deploy fails while a required secret isn't set on the Worker.
 - Wrangler reads from `.dev.vars` only the names the config declares, as a var or a required secret. So an undeclared `<APP>_CLIENT_SECRET` in `.dev.vars` is ignored.
@@ -429,7 +429,7 @@ await page.route("http://localhost:4180/auth/sign-in*", async (route) => {
 
 `.dev.vars` sets `AUTH_ISSUER` and the client secret: `LOCAL_<APP>_CLIENT_SECRET` until go-live, in an app with a `secrets` block, and `<APP>_CLIENT_SECRET` after ([step 2](#2-configure-it)). The quickest way is the fake issuer: run the Playwright script above with the dev server's callback (`http://localhost:5173/auth/callback`) and set `AUTH_ISSUER` to it. To work against the real sign-in pages, run the auth service locally with the WorkOS emulator (the auth Worker's `.dev.vars` then needs the same secret):
 
-1. In this repo: `cp .dev.vars.example .dev.vars`, add `DAILIES_CLIENT_SECRET=<any value of 32 or more characters>`, then `pnpm db:migrate:local`, `pnpm dev:workos` in one terminal and `pnpm dev` (port 5173) in another.
+1. In this repo: `cp .dev.vars.example .dev.vars`, set `DAILIES_CLIENT_SECRET` (empty there) to any value of 32 or more characters, then `pnpm db:migrate:local`, `pnpm dev:workos` in one terminal and `pnpm dev` (port 5173) in another.
 2. In the app: `AUTH_ISSUER=http://localhost:5173` and the same secret, as `LOCAL_DAILIES_CLIENT_SECRET` until go-live, in `.dev.vars`, then `pnpm dev`.
 
 The development registry accepts the app's callback on any localhost port. The client allows an `http://localhost` issuer, and only that: anywhere else it must be `https`. `__Host-` cookies need a secure context, which Chrome and Firefox count `http://localhost` as; Safari doesn't, so sign in locally with Chrome or Firefox.

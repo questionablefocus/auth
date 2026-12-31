@@ -324,7 +324,7 @@ describe("signing keys", () => {
     for (const key of jwks.keys) expect(key).not.toHaveProperty("d");
   });
 
-  it("fail closed when none is set, as in production until A5: no keys published and no tokens issued", async () => {
+  it("fail closed when none is set: no keys published and no tokens issued", async () => {
     const { code, link } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
     Object.assign(workerEnv, { ID_TOKEN_SIGNING_KEYS: "" });
 
