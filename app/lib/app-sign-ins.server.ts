@@ -20,9 +20,12 @@ export async function mayUseApp(app: RegisteredApp, accountId: string): Promise<
 
 /** The `apps` the account may use (Q1), in the same order. */
 export async function appsAccountMayUse(apps: RegisteredApp[], accountId: string): Promise<RegisteredApp[]> {
-  if (apps.every((app) => app.access === "open")) return apps;
-  const { results } = await env.CORE_DB.prepare("SELECT app_id AS appId FROM app_access WHERE account_id = ?")
-    .bind(accountId)
+  const inviteOnly = apps.filter((app) => app.access === "invite_only");
+  if (inviteOnly.length === 0) return apps;
+  const { results } = await env.CORE_DB.prepare(
+    `SELECT app_id AS appId FROM app_access WHERE account_id = ? AND app_id IN (${inviteOnly.map(() => "?").join(", ")})`,
+  )
+    .bind(accountId, ...inviteOnly.map(({ id }) => id))
     .all<{ appId: string }>();
   const listedIn = new Set(results.map(({ appId }) => appId));
   return apps.filter((app) => app.access === "open" || listedIn.has(app.id));
@@ -56,12 +59,17 @@ export function confirmNextAppSignInAfterSigningOutOf(appSessionId: string, appI
 
 /**
  * Records that the account is using the app, for "Last used" on the dashboard: the app's server has just refreshed its
- * app session, which it does at most every 15 minutes while someone is using it.
+ * app session, which it does at most every 15 minutes while someone is using it. Best-effort: the refresh has already
+ * replaced the app's refresh token, and failing it now over a dashboard label could sign the person out of the app.
  */
 export async function recordAppUse(app: RegisteredApp, accountId: string): Promise<void> {
-  await env.CORE_DB.prepare("UPDATE app_usage SET last_used_at = ? WHERE account_id = ? AND app_id = ?")
-    .bind(new Date().toISOString(), accountId, app.id)
-    .run();
+  try {
+    await env.CORE_DB.prepare("UPDATE app_usage SET last_used_at = ? WHERE account_id = ? AND app_id = ?")
+      .bind(new Date().toISOString(), accountId, app.id)
+      .run();
+  } catch (error) {
+    console.warn(`Couldn't record that ${app.id} was used`, error instanceof Error ? error.message : String(error));
+  }
 }
 
 /**

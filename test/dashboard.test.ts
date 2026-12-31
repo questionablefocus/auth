@@ -79,6 +79,8 @@ describe("the “Your apps” dashboard", () => {
     expect(justSignedIn).toContain("Fake App The app the tests sign in to Last used just now");
     expect(threeDaysLater).toContain("Fake App The app the tests sign in to Last used 3 days ago");
     expect(await yourAppsText(browser)).toContain("Last used 20 minutes ago");
+    vi.setSystemTime(start + 3 * DAY + 362 * DAY);
+    expect(await yourAppsText(browser)).toContain("Last used 1 year ago");
   });
 
   it("never lists an invite-only app the account has no access to", async () => {

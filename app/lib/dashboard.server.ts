@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { appEnvironmentFrom, type RegisteredApp, registeredApps } from "~/apps";
 
 import { appsAccountMayUse } from "./app-sign-ins.server";
+import type { SignedInSession } from "./sessions.server";
 
 /** An app as the dashboard lists it. */
 export interface ListedApp {
@@ -31,42 +32,59 @@ export interface DashboardApps {
  * The apps on the account's dashboard, from this environment's registry: only apps the account may use (Q1), so an
  * invite-only app it has no access to never appears, even one it used before losing access.
  */
-export async function dashboardApps(accountId: string): Promise<DashboardApps> {
+export async function dashboardApps({ accountId }: SignedInSession): Promise<DashboardApps> {
   const now = new Date();
-  const apps = await appsAccountMayUse(registeredApps(appEnvironmentFrom(env.APP_ENVIRONMENT)), accountId);
-  const { results: usage } = await env.CORE_DB.prepare(
+  const [apps, usage] = await Promise.all([
+    appsAccountMayUse(registeredApps(appEnvironmentFrom(env.APP_ENVIRONMENT)), accountId),
+    appUsageOf(accountId),
+  ]);
+  const appsById = new Map(apps.map((app) => [app.id, app]));
+  const yourApps = usage.flatMap(({ appId, lastUsedAt }) => {
+    const app = appsById.get(appId);
+    return app ? [{ ...toListedApp(app), lastUsedAt, lastUsedAgo: timeAgo(new Date(lastUsedAt), now) }] : [];
+  });
+  const used = new Set(yourApps.map(({ id }) => id));
+  return { yourApps, moreApps: apps.filter(({ id }) => !used.has(id)).map(toListedApp) };
+}
+
+/**
+ * The apps the account has signed in to, most recently used first. `last_used_at` is only empty on a row the Worker
+ * before migration 0007 wrote between that migration and its own replacement's deploy.
+ */
+async function appUsageOf(accountId: string): Promise<{ appId: string; lastUsedAt: string }[]> {
+  const { results } = await env.CORE_DB.prepare(
     `SELECT app_id AS appId, coalesce(last_used_at, last_signed_in_at) AS lastUsedAt FROM app_usage
      WHERE account_id = ? ORDER BY lastUsedAt DESC`,
   )
     .bind(accountId)
     .all<{ appId: string; lastUsedAt: string }>();
-  const yourApps = usage.flatMap(({ appId, lastUsedAt }) => {
-    const app = apps.find(({ id }) => id === appId);
-    return app ? [{ ...listed(app), lastUsedAt, lastUsedAgo: timeAgo(new Date(lastUsedAt), now) }] : [];
-  });
-  const used = new Set(yourApps.map(({ id }) => id));
-  return { yourApps, moreApps: apps.filter(({ id }) => !used.has(id)).map(listed) };
+  return results;
 }
 
-function listed({ id, name, description, homeUrl }: RegisteredApp): ListedApp {
+/** Only what the page shows: never the registry's callbacks or secret names. */
+function toListedApp({ id, name, description, homeUrl }: RegisteredApp): ListedApp {
   return { id, name, description, homeUrl };
 }
 
-const RELATIVE_TIME = new Intl.RelativeTimeFormat("en-GB", { numeric: "auto" });
+const RELATIVE_TIME = new Intl.RelativeTimeFormat("en-GB", { numeric: "always" });
 
-const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
-  ["year", 365 * 24 * 60 * 60],
-  ["month", 30 * 24 * 60 * 60],
-  ["day", 24 * 60 * 60],
-  ["hour", 60 * 60],
-  ["minute", 60],
+const DAY_SECONDS = 24 * 60 * 60;
+
+/** Each unit below a year, how long it lasts, and the most of it to say before moving on to the next unit up. */
+const UNITS_BELOW_A_YEAR: [Intl.RelativeTimeFormatUnit, number, number][] = [
+  ["minute", 60, 59],
+  ["hour", 60 * 60, 23],
+  ["day", DAY_SECONDS, 29],
+  ["month", 30 * DAY_SECONDS, 11],
 ];
 
-/** "just now", "5 minutes ago", "yesterday", "3 days ago", "last month". */
+/** "just now", "5 minutes ago", "1 day ago", "3 days ago", "11 months ago", "1 year ago". */
 function timeAgo(then: Date, now: Date): string {
   const seconds = Math.max(0, (now.getTime() - then.getTime()) / 1000);
-  for (const [unit, unitSeconds] of UNITS) {
-    if (seconds >= unitSeconds) return RELATIVE_TIME.format(-Math.floor(seconds / unitSeconds), unit);
+  if (seconds < 60) return "just now";
+  for (const [unit, unitSeconds, most] of UNITS_BELOW_A_YEAR) {
+    const count = Math.floor(seconds / unitSeconds);
+    if (count <= most) return RELATIVE_TIME.format(-count, unit);
   }
-  return "just now";
+  return RELATIVE_TIME.format(-Math.max(1, Math.floor(seconds / (365 * DAY_SECONDS))), "year");
 }

@@ -1,6 +1,7 @@
 import { data, Link } from "react-router";
 
 import { AccountSummary } from "~/components/account-summary";
+import { CARD } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { DashboardAppLists } from "~/components/dashboard-apps";
 import { csrfTokenForForms } from "~/lib/csrf.server";
@@ -21,7 +22,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const session = await signedInSession(request);
   if (!session) return { signedIn: null };
   const { csrfToken, headers } = csrfTokenForForms(request);
-  const apps = await dashboardApps(session.accountId);
+  const apps = await dashboardApps(session);
   return data({ signedIn: { account: session.account, apps, csrfToken } }, { headers });
 }
 
@@ -48,7 +49,7 @@ function AccountPage({
 
 function AccountSection({ account, csrfToken }: { account: SignedInAccount; csrfToken: string }) {
   return (
-    <section aria-labelledby="account" className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+    <section aria-labelledby="account" className={CARD}>
       <h1 id="account" className="text-2xl font-semibold">
         Your account
       </h1>
@@ -71,7 +72,7 @@ function AccountSection({ account, csrfToken }: { account: SignedInAccount; csrf
 
 function SignedOutPage() {
   return (
-    <section aria-labelledby="signed-out" className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+    <section aria-labelledby="signed-out" className={CARD}>
       <h1 id="signed-out" className="text-2xl font-semibold">
         Questionable Focus account
       </h1>
