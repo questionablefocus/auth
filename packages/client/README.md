@@ -6,7 +6,7 @@ It's published to GitHub Packages as a private package, so installing it needs a
 
 ```ini
 @questionablefocus:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN:-no-token}
 ```
 
 then:
