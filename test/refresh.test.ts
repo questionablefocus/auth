@@ -290,6 +290,7 @@ async function deleteAccount(user: User): Promise<void> {
       `DELETE FROM authorization_codes WHERE account_id = ${account}`,
       `DELETE FROM app_usage WHERE account_id = ${account}`,
       `DELETE FROM app_access WHERE account_id = ${account}`,
+      `DELETE FROM confirm_next_sign_in_to_app WHERE session_id IN (SELECT id FROM sessions WHERE account_id = ${account})`,
       `DELETE FROM sessions WHERE account_id = ${account}`,
       "DELETE FROM accounts WHERE workos_user_id = ?",
     ].map((statement) => env.CORE_DB.prepare(statement).bind(user.id)),

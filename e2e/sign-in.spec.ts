@@ -1,5 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
+import { expect, test } from "./support/test";
 import { addPersonToTheProvider } from "./support/workos-emulator";
 
 test("a new person signs up, sees their account, signs out, then signs in again as the same person", async ({

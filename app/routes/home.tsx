@@ -1,10 +1,13 @@
-import { data, Link } from "react-router";
+import { env } from "cloudflare:workers";
+import { data, Link, redirect } from "react-router";
 
+import { appEnvironmentFrom, findApp } from "~/apps";
 import { AccountSummary } from "~/components/account-summary";
 import { CARD } from "~/components/card";
 import { CsrfField } from "~/components/csrf-field";
 import { DashboardAppLists } from "~/components/dashboard-apps";
-import { csrfTokenForForms } from "~/lib/csrf.server";
+import { signOutOfAppInThisBrowser } from "~/lib/app-sign-ins.server";
+import { csrfTokenForForms, requireCsrfToken } from "~/lib/csrf.server";
 import { type DashboardApps, dashboardApps } from "~/lib/dashboard.server";
 import { type SignedInAccount, signedInSession } from "~/lib/sessions.server";
 
@@ -26,23 +29,41 @@ export async function loader({ request }: Route.LoaderArgs) {
   return data({ signedIn: { account: session.account, apps, csrfToken } }, { headers });
 }
 
-export default function Home({ loaderData: { signedIn } }: Route.ComponentProps) {
-  return signedIn ? <AccountPage {...signedIn} /> : <SignedOutPage />;
+/**
+ * "Sign out of <app>": signs this browser out of one app, leaving the person signed in here and to their other apps.
+ * Someone no longer signed in here just sees the page again.
+ */
+export async function action({ request }: Route.ActionArgs) {
+  const form = await request.formData();
+  await requireCsrfToken(request, form);
+  const session = await signedInSession(request);
+  if (!session) return redirect("/");
+  const appId = form.get("app");
+  const app = typeof appId === "string" ? findApp(appId, appEnvironmentFrom(env.APP_ENVIRONMENT)) : undefined;
+  if (!app) throw data("That isn't an app you can sign out of.", { status: 400 });
+  await signOutOfAppInThisBrowser(app, session);
+  return { signedOutOf: app.id };
+}
+
+export default function Home({ loaderData: { signedIn }, actionData }: Route.ComponentProps) {
+  return signedIn ? <AccountPage {...signedIn} signedOutOf={actionData?.signedOutOf ?? null} /> : <SignedOutPage />;
 }
 
 function AccountPage({
   account,
   apps,
   csrfToken,
+  signedOutOf,
 }: {
   account: SignedInAccount;
   apps: DashboardApps;
   csrfToken: string;
+  signedOutOf: string | null;
 }) {
   return (
     <>
       <AccountSection account={account} csrfToken={csrfToken} />
-      <DashboardAppLists {...apps} />
+      <DashboardAppLists apps={apps} csrfToken={csrfToken} signedOutOf={signedOutOf} />
     </>
   );
 }
