@@ -249,9 +249,9 @@ export default function SignInFailed() {
 
 **Acting on the person as they sign in.** An app that must do something at sign-in (claim the device's anonymous player, record a first visit, apply an invite) does it between `handleCallback` and returning `response`, with `session.accountId`. The person is signed in to the app only once the response reaches the browser, because the session cookie is in it. So:
 
-- **If the app's work fails** and the route throws, the person isn't signed in to the app, and the error reaches the error boundary like any other. That suits work the signed-in app depends on: dailies would rather the person stay on the device's anonymous player than sign in without its plays. Signing in again is quick, since they're still signed in to the auth service (the app session that sign-in opened there is never used, and lapses).
+- **If the app's work fails** and the route throws, this sign-in signs no one in (anyone already signed in on that browser stays signed in), and the error reaches the error boundary like any other. That suits work the signed-in app depends on: dailies would rather the person stay on the device's anonymous player than sign in without its plays. Signing in again is quick, since they're still signed in to the auth service (the app session that sign-in opened there is never used, and lapses).
 - **If the person should be signed in anyway**, catch the error, log it, and return `response`.
-- **The app may add to `response`**: its own `Set-Cookie` headers (`response.headers.append`), or a different `Location`, which must be a path on the app. It sets the session cookie itself, so don't replace the response or its headers.
+- **The app may add to `response`**: its own `Set-Cookie` headers (`response.headers.append`), or a different `Location`: a fixed path on the app, never one taken from the request, which would make the callback an open redirect. It sets the session cookie itself, so don't replace the response or its headers.
 
 ```ts
 // in the callback loader, instead of returning the response straight away

@@ -49,7 +49,8 @@ export interface SignedIn {
   session: Session;
   /**
    * The redirect back to the page the sign-in started from, setting the session cookie. The app returns it, and may
-   * first add its own `Set-Cookie` headers or point `Location` at another path on the app.
+   * first add its own `Set-Cookie` headers or point `Location` at another path on the app (one it chose, never one
+   * taken from the request).
    */
   response: Response;
 }
@@ -63,7 +64,7 @@ export interface AuthClient {
   /**
    * Finishes a sign-in at the callback route: who signed in, and the response that starts the app's session and
    * redirects to the page the sign-in started from. The person is signed in to the app only once the app returns that
-   * response, so anything the app must do at sign-in goes between the two, and an error there leaves them signed out.
+   * response, so anything the app must do at sign-in goes between the two, and if that work throws, this sign-in signs no one in.
    * Throws a `SignInError` when the sign-in can't finish (the app shows a page saying so, with a link to try again),
    * and other errors when the auth service can't be reached.
    */
