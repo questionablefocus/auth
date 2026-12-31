@@ -2,24 +2,25 @@ import type { User } from "@workos-inc/node";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { appSignInLink, press } from "./support/app-sign-in";
 import { hiddenFieldValue, TestBrowser } from "./support/browser";
 import { signIn } from "./support/sign-in";
 import {
   codeForFakeApp,
-  FAKE_APP_SECRET,
+  expectInvalidGrant,
+  grantInviteOnlyAccess,
+  INVITE_ONLY_APP,
   postRefresh,
   postToRevoke,
   postToToken,
   tokenRequestFields,
   type TokenResponse,
   tokensForFakeApp,
+  tokensForInviteOnlyApp,
   verifiedIdToken,
 } from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 const DAY = 24 * 60 * 60 * 1000;
-const INVITE_ONLY_APP = { id: "fake-invite-only-app", secret: FAKE_APP_SECRET };
 
 afterEach(() => {
   vi.useRealTimers();
@@ -251,31 +252,11 @@ describe("/revoke", () => {
   });
 });
 
-async function expectInvalidGrant(response: Response) {
-  expect(response.status).toBe(400);
-  expect(await response.json()).toMatchObject({ error: "invalid_grant" });
-}
-
-/** Signs `user` in to the invite-only fake app, listing them first, and redeems the code. */
+/** Signs `user` in to the invite-only fake app, in a new browser, listing them first, and redeems the code. */
 async function refreshTokenForInviteOnlyApp(user: User): Promise<string> {
   const browser = new TestBrowser();
   await signIn(browser, user);
-  await grantInviteOnlyAccess(user);
-  const link = await appSignInLink({ client_id: INVITE_ONLY_APP.id });
-  const code = new URL((await press(browser, link.url, "continue")).headers.get("Location") ?? "").searchParams.get(
-    "code",
-  );
-  const response = await postToToken(tokenRequestFields(code ?? "", link), INVITE_ONLY_APP);
-  return (await response.json<TokenResponse>()).refresh_token;
-}
-
-async function grantInviteOnlyAccess(user: User): Promise<void> {
-  await env.CORE_DB.prepare(
-    `INSERT OR IGNORE INTO app_access (app_id, account_id, granted_at)
-     SELECT ?, id, ? FROM accounts WHERE workos_user_id = ?`,
-  )
-    .bind(INVITE_ONLY_APP.id, new Date().toISOString(), user.id)
-    .run();
+  return (await tokensForInviteOnlyApp(browser, user)).refresh_token;
 }
 
 /**
@@ -290,7 +271,6 @@ async function deleteAccount(user: User): Promise<void> {
       `DELETE FROM authorization_codes WHERE account_id = ${account}`,
       `DELETE FROM app_usage WHERE account_id = ${account}`,
       `DELETE FROM app_access WHERE account_id = ${account}`,
-      `DELETE FROM confirm_next_sign_in_to_app WHERE session_id IN (SELECT id FROM sessions WHERE account_id = ${account})`,
       `DELETE FROM sessions WHERE account_id = ${account}`,
       "DELETE FROM accounts WHERE workos_user_id = ?",
     ].map((statement) => env.CORE_DB.prepare(statement).bind(user.id)),

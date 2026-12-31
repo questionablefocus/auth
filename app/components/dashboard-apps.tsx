@@ -1,21 +1,19 @@
 import type { DashboardApps, ListedApp, UsedApp } from "~/lib/dashboard.server";
 
-import { CARD } from "./card";
+import { CARD, SECONDARY_BUTTON } from "./card";
 import { CsrfField } from "./csrf-field";
 
 /**
  * "Your apps" (apps the account has signed in to, most recently used first, each with whether it's signed in on this
  * device and a way to sign out of it) and, below it, "More from Questionable Focus". Someone who hasn't signed in to
- * any app yet sees only the second. `signedOutOf` is the app the person has just signed out of here, if any.
+ * any app yet sees only the second.
  */
 export function DashboardAppLists({
   apps: { yourApps, moreApps },
   csrfToken,
-  signedOutOf,
 }: {
   apps: DashboardApps;
   csrfToken: string;
-  signedOutOf: string | null;
 }) {
   return (
     <>
@@ -24,11 +22,7 @@ export function DashboardAppLists({
           {yourApps.map((app) => (
             <AppListItem key={app.id} app={app}>
               <LastUsed app={app} />
-              {app.signedInHere ? (
-                <SignedInHere app={app} csrfToken={csrfToken} />
-              ) : (
-                app.id === signedOutOf && <SigningOutNote app={app} />
-              )}
+              <OnThisDevice app={app} csrfToken={csrfToken} />
             </AppListItem>
           ))}
         </AppList>
@@ -72,6 +66,12 @@ function AppListItem({ app, children }: { app: ListedApp; children?: React.React
   );
 }
 
+function OnThisDevice({ app, csrfToken }: { app: UsedApp; csrfToken: string }) {
+  if (app.onThisDevice === "signed-in") return <SignedInHere app={app} csrfToken={csrfToken} />;
+  if (app.onThisDevice === "signing-out") return <SigningOutNote app={app} />;
+  return null;
+}
+
 /** "Signed in on this device", and "Sign out of <app>", which posts to the dashboard (`/`). */
 function SignedInHere({ app, csrfToken }: { app: UsedApp; csrfToken: string }) {
   return (
@@ -79,10 +79,7 @@ function SignedInHere({ app, csrfToken }: { app: UsedApp; csrfToken: string }) {
       <CsrfField token={csrfToken} />
       <input type="hidden" name="app" value={app.id} />
       <p className="text-sm font-medium text-emerald-800">Signed in on this device</p>
-      <button
-        type="submit"
-        className="h-10 rounded-lg border border-stone-300 bg-white px-4 text-sm font-medium hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900"
-      >
+      <button type="submit" className={`h-10 px-4 text-sm ${SECONDARY_BUTTON}`}>
         Sign out of {app.name}
       </button>
     </form>
@@ -90,8 +87,8 @@ function SignedInHere({ app, csrfToken }: { app: UsedApp; csrfToken: string }) {
 }
 
 /**
- * After "Sign out of <app>": honest that the app only finds out at its next check, within 15 minutes (PLAN 1.2), so
- * it doesn't promise the app is signed out already.
+ * For 15 minutes after "Sign out of <app>": honest that the app only finds out at its next check (PLAN 1.2), so it
+ * doesn't promise the app is signed out already.
  */
 function SigningOutNote({ app }: { app: UsedApp }) {
   return (

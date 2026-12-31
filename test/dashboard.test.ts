@@ -6,7 +6,7 @@ import { appSignInLink, continueToApp } from "./support/app-sign-in";
 import { pageText, TestBrowser } from "./support/browser";
 import { attributesOf, textsOf } from "./support/html";
 import { signIn } from "./support/sign-in";
-import { postRefresh, tokensForFakeApp, type TokenResponse } from "./support/token";
+import { grantInviteOnlyAccess, postRefresh, tokensForFakeApp, type TokenResponse } from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
 /** The Worker reads `env` on every request, so changing it here changes which registry the Worker uses. */
@@ -92,7 +92,7 @@ describe("the “Your apps” dashboard", () => {
   it("lists an invite-only app once the account has access, and drops it again when the access is withdrawn", async () => {
     const ada = await seedWorkOSUser({ email: "ada@example.com" });
     const browser = await signedInHere(ada);
-    await grantInviteOnlyApp(ada);
+    await grantInviteOnlyAccess(ada);
     const withAccess = await (await browser.get("/")).text();
     await continueToApp(browser, (await appSignInLink({ client_id: "fake-invite-only-app" })).url);
     const used = await (await browser.get("/")).text();
@@ -147,15 +147,6 @@ async function appsListed(html: string, list: "your-apps" | "more-apps"): Promis
 
 async function yourAppsText(browser: TestBrowser): Promise<string> {
   return (await textsOf(await (await browser.get("/")).text(), 'section[aria-labelledby="your-apps"]')).join(" ");
-}
-
-async function grantInviteOnlyApp(user: User): Promise<void> {
-  await env.CORE_DB.prepare(
-    `INSERT INTO app_access (app_id, account_id, granted_at)
-     SELECT 'fake-invite-only-app', id, ? FROM accounts WHERE workos_user_id = ?`,
-  )
-    .bind(new Date().toISOString(), user.id)
-    .run();
 }
 
 async function withdrawInviteOnlyApp(user: User): Promise<void> {

@@ -1,23 +1,25 @@
-import type { User } from "@workos-inc/node";
-import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { appCallback, appSignInLink, continueToApp } from "./support/app-sign-in";
 import { hiddenFieldValue, pageText, TestBrowser } from "./support/browser";
 import { textsOf } from "./support/html";
-import { signIn } from "./support/sign-in";
+import { requireRedirect, signIn } from "./support/sign-in";
 import {
-  FAKE_APP_SECRET,
+  codeForFakeApp,
+  expectInvalidGrant,
+  INVITE_ONLY_APP,
   postRefresh,
   postToRevoke,
   postToToken,
   tokenRequestFields,
   tokensForFakeApp,
-  type TokenResponse,
+  tokensForInviteOnlyApp,
 } from "./support/token";
 import { seedWorkOSUser } from "./support/workos-emulator";
 
-const INVITE_ONLY_APP = { id: "fake-invite-only-app", secret: FAKE_APP_SECRET };
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("whether each app is signed in on this device", () => {
   it("says so for an app signed in from this browser, but not on another device signed in to the same account", async () => {
@@ -48,10 +50,8 @@ describe("“Sign out of <app>” on the dashboard", () => {
 
     const signedOut = await signOutOfApp(laptop, "fake-app");
 
-    expect(signedOut.status).toBe(200);
-    const refused = await postRefresh(laptopFakeApp.refresh_token);
-    expect(refused.status).toBe(400);
-    expect(await refused.json()).toMatchObject({ error: "invalid_grant" });
+    expect(requireRedirect(signedOut)).toBe("/");
+    await expectInvalidGrant(await postRefresh(laptopFakeApp.refresh_token));
     expect(await postRefresh(laptopOtherApp.refresh_token, INVITE_ONLY_APP)).toHaveProperty("status", 200);
     expect(await postRefresh(phoneFakeApp.refresh_token)).toHaveProperty("status", 200);
     const dashboard = await pageText(await laptop.get("/"));
@@ -60,15 +60,27 @@ describe("“Sign out of <app>” on the dashboard", () => {
     expect(dashboard).not.toContain("Sign out of Fake App");
   });
 
-  it("says the app will sign the person out within 15 minutes, without claiming it already has", async () => {
+  it("says, for the next 15 minutes, that the app will sign the person out, without claiming it already has", async () => {
     const { browser } = await tokensForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+    await signOutOfApp(browser, "fake-app");
 
-    const text = await yourAppIn(await signOutOfApp(browser, "fake-app"), "Fake App");
+    const text = await yourApp(browser, "Fake App");
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 15 * 60 * 1000 + 1000 });
+    const later = await yourApp(browser, "Fake App");
 
     expect(text).toContain(
       "Fake App will sign you out on this device within 15 minutes, so a tab that's already open may stay signed in until then. You're still signed in here and to your other apps.",
     );
     expect(text).not.toContain("Signed in on this device");
+    expect(later).not.toContain("will sign you out");
+  });
+
+  it("stops a sign-in code issued just before signing out from starting a new sign-in to the app", async () => {
+    const { code, link, browser } = await codeForFakeApp(await seedWorkOSUser({ email: "ada@example.com" }));
+
+    await signOutOfApp(browser, "fake-app");
+
+    await expectInvalidGrant(await postToToken(tokenRequestFields(code, link)));
   });
 
   it("makes the next sign-in to that app from this browser ask “Continue as … / Not you?”, but not other apps'", async () => {
@@ -126,27 +138,8 @@ async function signOutOfApp(browser: TestBrowser, appId: string): Promise<Respon
 
 /** The text of the app's entry under "Your apps" on the dashboard. */
 async function yourApp(browser: TestBrowser, name: string): Promise<string> {
-  return yourAppIn(await browser.get("/"), name);
-}
-
-async function yourAppIn(dashboard: Response, name: string): Promise<string> {
-  const entries = await textsOf(await dashboard.text(), 'section[aria-labelledby="your-apps"] li');
+  const entries = await textsOf(await (await browser.get("/")).text(), 'section[aria-labelledby="your-apps"] li');
   const entry = entries.find((text) => text.startsWith(`${name} `));
   if (!entry) throw new Error(`${name} isn't under “Your apps”`);
   return entry;
-}
-
-/** Gives the account access to the invite-only app, and signs in to it from `browser`, as far as its tokens. */
-async function tokensForInviteOnlyApp(browser: TestBrowser, user: User): Promise<TokenResponse> {
-  await env.CORE_DB.prepare(
-    `INSERT OR IGNORE INTO app_access (app_id, account_id, granted_at)
-     SELECT ?, id, ? FROM accounts WHERE workos_user_id = ?`,
-  )
-    .bind(INVITE_ONLY_APP.id, new Date().toISOString(), user.id)
-    .run();
-  const link = await appSignInLink({ client_id: INVITE_ONLY_APP.id });
-  const code = appCallback(await continueToApp(browser, link.url)).parameters.get("code") ?? "";
-  const response = await postToToken(tokenRequestFields(code, link), INVITE_ONLY_APP);
-  if (response.status !== 200) throw new Error(`/token answered ${response.status}`);
-  return response.json<TokenResponse>();
 }

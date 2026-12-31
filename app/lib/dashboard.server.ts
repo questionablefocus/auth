@@ -2,7 +2,8 @@ import { env } from "cloudflare:workers";
 
 import { appEnvironmentFrom, type RegisteredApp, registeredApps } from "~/apps";
 
-import { appsAccountMayUse } from "./app-sign-ins.server";
+import { appsSignedInFrom } from "./app-sessions.server";
+import { appsAccountMayUse, appsSignedOutOfFromDashboardSince } from "./app-sign-ins.server";
 import type { SignedInSession } from "./sessions.server";
 
 /** An app as the dashboard lists it. */
@@ -19,9 +20,17 @@ export interface UsedApp extends ListedApp {
   lastUsedAt: string;
   /** "3 days ago", worked out on the server so the page reads the same before and after hydration. */
   lastUsedAgo: string;
-  /** Whether the app has a live app session from this browser's auth session. */
-  signedInHere: boolean;
+  onThisDevice: OnThisDevice;
 }
+
+/**
+ * `signed-in`: the app has a live app session from this browser's auth session. `signing-out`: the person signed out of
+ * it here from the dashboard in the last 15 minutes, so it may not have noticed yet. Otherwise null.
+ */
+export type OnThisDevice = "signed-in" | "signing-out" | null;
+
+/** Apps check back with the auth service at least this often (PLAN 1.2), so a sign-out reaches them within it. */
+const APPS_CHECK_BACK_WITHIN_MS = 15 * 60 * 1000;
 
 export interface DashboardApps {
   /** Apps the account has signed in to, most recently used first. */
@@ -36,43 +45,37 @@ export interface DashboardApps {
  */
 export async function dashboardApps(session: SignedInSession): Promise<DashboardApps> {
   const now = new Date();
-  const [apps, usage] = await Promise.all([
+  const [apps, usage, signedIn, signingOut] = await Promise.all([
     appsAccountMayUse(registeredApps(appEnvironmentFrom(env.APP_ENVIRONMENT)), session.accountId),
-    appUsageOf(session, now),
+    appUsageOf(session.accountId),
+    appsSignedInFrom(session.sessionId),
+    appsSignedOutOfFromDashboardSince(session.sessionId, new Date(now.getTime() - APPS_CHECK_BACK_WITHIN_MS)),
   ]);
+  const onThisDevice = (appId: string): OnThisDevice =>
+    signedIn.has(appId) ? "signed-in" : signingOut.has(appId) ? "signing-out" : null;
   const appsById = new Map(apps.map((app) => [app.id, app]));
-  const yourApps = usage.flatMap(({ appId, lastUsedAt, signedInHere }) => {
+  const yourApps = usage.flatMap(({ appId, lastUsedAt }) => {
     const app = appsById.get(appId);
     if (!app) return [];
-    return [{ ...toListedApp(app), lastUsedAt, lastUsedAgo: timeAgo(new Date(lastUsedAt), now), signedInHere }];
+    const lastUsedAgo = timeAgo(new Date(lastUsedAt), now);
+    return [{ ...toListedApp(app), lastUsedAt, lastUsedAgo, onThisDevice: onThisDevice(appId) }];
   });
   const used = new Set(yourApps.map(({ id }) => id));
   return { yourApps, moreApps: apps.filter(({ id }) => !used.has(id)).map(toListedApp) };
 }
 
 /**
- * The apps the session's account has signed in to, most recently used first, and whether each has a live app session
- * from this auth session. `last_used_at` is only empty on a row the Worker before migration 0007 wrote between that
- * migration and its own replacement's deploy.
+ * The apps the account has signed in to, most recently used first. `last_used_at` is only empty on a row the Worker
+ * before migration 0007 wrote between that migration and its own replacement's deploy.
  */
-async function appUsageOf(
-  { accountId, sessionId }: SignedInSession,
-  now: Date,
-): Promise<{ appId: string; lastUsedAt: string; signedInHere: boolean }[]> {
+async function appUsageOf(accountId: string): Promise<{ appId: string; lastUsedAt: string }[]> {
   const { results } = await env.CORE_DB.prepare(
-    `SELECT app_id AS appId, coalesce(last_used_at, last_signed_in_at) AS lastUsedAt,
-            EXISTS (SELECT 1 FROM app_sessions
-                    WHERE app_sessions.session_id = ? AND app_sessions.app_id = app_usage.app_id
-                      AND app_sessions.revoked_at IS NULL AND app_sessions.expires_at > ?) AS signedInHere
-     FROM app_usage WHERE account_id = ? ORDER BY lastUsedAt DESC`,
+    `SELECT app_id AS appId, coalesce(last_used_at, last_signed_in_at) AS lastUsedAt FROM app_usage
+     WHERE account_id = ? ORDER BY lastUsedAt DESC`,
   )
-    .bind(sessionId, now.toISOString(), accountId)
-    .all<{ appId: string; lastUsedAt: string; signedInHere: number }>();
-  return results.map(({ appId, lastUsedAt, signedInHere }) => ({
-    appId,
-    lastUsedAt,
-    signedInHere: signedInHere === 1,
-  }));
+    .bind(accountId)
+    .all<{ appId: string; lastUsedAt: string }>();
+  return results;
 }
 
 /** Only what the page shows: never the registry's callbacks or secret names. */
