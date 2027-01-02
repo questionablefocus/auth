@@ -35,7 +35,7 @@
     "@questionablefocus/auth-client": "workspace:*",
     "@react-router/dev": "^8.5.5",
     "@tailwindcss/vite": "^4.3.5",
-    "@types/node": "^24.19.5",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@workos/emulate": "^0.25.0",
